@@ -372,7 +372,7 @@ def call_local_api(prompt: str, system_prompt: Optional[str] = None, timeout: in
     base = os.environ.get("LOCAL_LLM_BASE_URL", "").rstrip("/")
     if not base:
         return None
-    model = os.environ.get("LOCAL_LLM_MODEL", "local-qwen3-8b")
+    model = os.environ.get("LOCAL_LLM_MODEL", "qwen3-1.7b-gen4")
     messages = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + [{"role": "user", "content": prompt}]
     payload = {"model": model, "messages": messages, "temperature": 0.2, "max_tokens": max_tokens or 4096}
     headers = {"Content-Type": "application/json"}

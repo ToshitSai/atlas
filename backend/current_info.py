@@ -29,6 +29,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import re
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -44,23 +45,26 @@ _HTTP_TIMEOUT = 10
 _CACHE: Dict[str, tuple] = {}
 _CACHE_TTL = 600          # seconds
 _CACHE_MAX = 128
+_CURRENT_INFO_LOCK = threading.Lock()
 
 
 def _cache_get(key: str):
-    entry = _CACHE.get(key)
-    if entry is None:
-        return None
-    if time.time() - entry[0] > _CACHE_TTL:
-        _CACHE.pop(key, None)
-        return None
-    return entry[1]
+    with _CURRENT_INFO_LOCK:
+        entry = _CACHE.get(key)
+        if entry is None:
+            return None
+        if time.time() - entry[0] > _CACHE_TTL:
+            _CACHE.pop(key, None)
+            return None
+        return entry[1]
 
 
 def _cache_put(key: str, value) -> None:
-    if len(_CACHE) >= _CACHE_MAX:
-        oldest = min(_CACHE, key=lambda k: _CACHE[k][0])
-        _CACHE.pop(oldest, None)
-    _CACHE[key] = (time.time(), value)
+    with _CURRENT_INFO_LOCK:
+        if len(_CACHE) >= _CACHE_MAX:
+            oldest = min(_CACHE, key=lambda k: _CACHE[k][0])
+            _CACHE.pop(oldest, None)
+        _CACHE[key] = (time.time(), value)
 
 
 # Sentinel: "the page genuinely does not exist" (safe to cache — e.g. a future
@@ -222,62 +226,13 @@ def _fetch_page(title: str) -> Optional[Dict[str, str]]:
 
 
 def _fetch_page_uncached(title: str) -> Optional[Dict[str, str]]:
-    try:
-        page = _http_json("https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
-            "action": "query", "prop": "extracts|revisions", "explaintext": 1,
-            "redirects": 1, "rvprop": "timestamp", "rvlimit": 1,
-            "format": "json", "titles": title}))
-        pages = (page.get("query") or {}).get("pages") or {}
-        data = next(iter(pages.values()), {})
-        if "missing" in data or not data.get("extract"):
-            return _PAGE_MISSING
-        modified = ""
-        revs = (data.get("revisions") or [{}])
-        if revs and isinstance(revs, list):
-            modified = (revs[0].get("timestamp") or "")[:10]
-        return {
-            "title": data.get("title") or title,
-            "extract": _clean_wiki_text(data["extract"]),
-            "url": "https://en.wikipedia.org/wiki/" + urllib.parse.quote(
-                (data.get("title") or title).replace(" ", "_")),
-            "modified": modified,
-        }
-    except Exception:
-        return None
+    """Wikipedia is banned per system directive — always return missing."""
+    return _PAGE_MISSING
 
 
 def _ranked_search_titles(search_terms: str, year: Optional[int]) -> List[str]:
-    """Search hits for `search_terms`, ranked for the requested event year:
-    drop pages whose TITLE names a different year (a 2027-edition page must
-    never answer a 2026 question), and prefer pages without gender/junior
-    qualifiers the question didn't ask for."""
-    cache_key = f"titles:{search_terms}|{year}"
-    cached = _cache_get(cache_key)
-    if cached is not None or cache_key in _CACHE:
-        return list(cached or [])
-    try:
-        search = _http_json("https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
-            "action": "query", "list": "search", "srsearch": search_terms,
-            "srlimit": 5, "format": "json"}))
-    except Exception:
-        return []
-    hits = [h["title"] for h in (search.get("query") or {}).get("search", [])]
-    ranked, deferred = [], []
-    now = _dt.datetime.now(_dt.timezone.utc)
-    for title in hits:
-        title_years = {int(y) for y in _YEAR_RE.findall(title)}
-        if year and title_years and year not in title_years:
-            continue                     # different edition — never answer with it
-        if not year and title_years and min(title_years) > now.year:
-            continue                     # future edition ("next World Cup") — unanswerable
-        quals = {q.lower().replace("'", "") for q in _TITLE_QUALIFIER_RE.findall(title)}
-        if quals and not any(q in search_terms.lower() for q in quals):
-            deferred.append(title)       # "Women's ..." when not asked — last resort
-            continue
-        ranked.append(title)
-    out = ranked + deferred
-    _cache_put(cache_key, out)
-    return out
+    """Wikipedia search is banned — return empty list to rely on live web search."""
+    return []
 
 
 def _wiki_titles_for(entity: str, year: Optional[int]) -> List[str]:
@@ -751,9 +706,7 @@ def answer_current_fact(req: Optional[CurrentInfoRequest],
                 "sources": [], "verified": False, "reason": "invalid_premise",
             }
 
-    # 1) Keyless structured source: Wikipedia article (relevance+date checked).
-    #    Without an explicit year, recurring events are tried per edition
-    #    (current year, then previous) so "latest X winner" resolves.
+    # Static encyclopedia pages are not accepted as evidence for current facts.
     def _try_page(page: Dict[str, str]) -> Optional[Dict]:
         if not (_relevance_ok(req, page) and _date_supports(req, page)):
             return None
@@ -797,32 +750,12 @@ def answer_current_fact(req: Optional[CurrentInfoRequest],
         return {"status": "ok", "question": req.question, "answer": sentence,
                 "sources": sources, "verified": True, "reason": ""}
 
-    # Stage 1 probes encyclopedia pages for a verifiable fact. A PRICE can
-    # never legally come from a static article (stage 1 would reject every
-    # sentence anyway — see the extraction guard), so skip the probing
-    # entirely: it only adds seconds of latency before the honest answer.
-    for year in ([] if req.aspect == "price" else _year_candidates(req)):
-        for title in _wiki_titles_for(req.entity, year):
-            page = _fetch_page(title)
-            if not page:
-                continue
-            got = _verify_page(page, entity_bound=True)
-            if got:
-                return got
-    # 1b) Fallback: probe pages found via the focused query (catches entities
-    #     whose answer lives on a page not named like the entity+edition).
-    if req.aspect != "price":
-        for title in _ranked_search_titles(req.query, req.year):
-            page = _fetch_page(title)
-            if page:
-                got = _verify_page(page)
-                if got:
-                    return got
-
-    # 2) Web search (keyed providers first via the existing tool) as backup —
+    # Require live search for current facts. A recent edit timestamp on an
+    # encyclopedia page is not evidence that its fact is current.
+    results = (search_fn or _search_web)(req.query, limit=5)
+    # Web search result snippets are lower confidence than full-page evidence —
     #    a top result whose title/snippet clearly contains the fact wins, but
     #    ONLY with the same relevance bar; snippets alone never become "verified".
-    results = (search_fn or _search_web)(req.query, limit=5)
     # Prices: never from static encyclopedia history (blocked above), but a
     # fresh market/exchange snippet from live search MAY state the price.
     if req.aspect == "price":

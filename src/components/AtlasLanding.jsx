@@ -146,8 +146,27 @@ export default function AtlasLanding({
 
   const hasConversation = conversationTurns.length > 0;
   const scrollRef = useRef(null);
+  const composerDockRef = useRef(null);
   const inputRef = useRef(null);
   const fileInputRef = useRef(null);
+
+  // The composer is an overlay in chat mode. Publish its measured height so
+  // the response scroller can reserve exactly enough space, including when
+  // the textarea grows or the mobile keyboard changes the layout.
+  useEffect(() => {
+    const dock = composerDockRef.current;
+    if (!dock || typeof ResizeObserver === 'undefined') return undefined;
+    const publishHeight = () => {
+      document.documentElement.style.setProperty('--atlas-composer-height', `${dock.getBoundingClientRect().height}px`);
+    };
+    const observer = new ResizeObserver(publishHeight);
+    observer.observe(dock);
+    publishHeight();
+    return () => {
+      observer.disconnect();
+      document.documentElement.style.removeProperty('--atlas-composer-height');
+    };
+  }, []);
 
   // Auto-grow input textarea height
   useEffect(() => {
@@ -160,13 +179,10 @@ export default function AtlasLanding({
     input.style.overflowY = input.scrollHeight > maxHeight ? 'auto' : 'hidden';
   }, [inputText]);
 
-  // Auto-scroll on conversation update
+  // Auto-scroll directly down on conversation updates and during streaming
   useEffect(() => {
     if (scrollRef.current) {
-      scrollRef.current.scrollTo({
-        top: scrollRef.current.scrollHeight,
-        behavior: 'smooth'
-      });
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [conversationTurns, isPending]);
 
@@ -544,6 +560,7 @@ export default function AtlasLanding({
 
         {/* PROMPT DOCK */}
         <div
+          ref={composerDockRef}
           style={{
             position: hasConversation ? 'absolute' : 'static',
             ...(hasConversation ? { bottom: 0, left: 0, right: 0 } : {}),
@@ -932,6 +949,7 @@ function ConversationThread({
                   hasActivities={Boolean(turn.activities?.length)}
                   activitiesCount={turn.activities?.length || 0}
                   isDeepResearch={turn.mode === 'deep' || turn.isDeepResearch}
+                  time={turn.completedAt || turn.timestamp || (turn.createdAt ? new Date(turn.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '')}
                 />
               )}
             </div>

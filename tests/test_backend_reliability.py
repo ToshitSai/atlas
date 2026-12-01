@@ -172,14 +172,16 @@ def test_control_endpoint_resume_relaunches(monkeypatch, tmp_path):
     pid = "proj-ctrl"
     ds = tmp_path / "train.csv"
     ds.write_text("v1,v2,is_fraud\n1,2,0\n3,4,1\n")
-    store.create_project(pid, "n", "Improve fraud detection", "train.csv", 60, None,
-                         dataset_path=str(ds))
-    store.update_project(pid, {"status": "FAILED"})
     called = {}
     monkeypatch.setattr(orch, "run_research_pipeline_async",
                         lambda pid_, *a, **k: called.setdefault("pid", pid_))
 
     with TestClient(app) as client:  # context manager also runs startup reconciliation
+        from backend.main import _read_session
+        session_id = _read_session(client.get("/api/health").cookies["atlas_sid"])
+        store.create_project(pid, "n", "Improve fraud detection", "train.csv", 60, None,
+                             dataset_path=str(ds), owner_id=session_id)
+        store.update_project(pid, {"status": "FAILED"})
         r = client.post(f"/api/projects/{pid}/control", json={"signal": "RUN"})
     assert r.status_code == 200
     body = r.json()
@@ -350,64 +352,12 @@ def test_docker_args_without_test_split_keeps_empty_env(tmp_path):
     assert "TEST_PATH=" in " ".join(cmd)  # empty TEST_PATH from extra_env is passed through
 
 
-def test_process_sandbox_hands_off_dataset_and_metrics(tmp_path, monkeypatch):
-    monkeypatch.setattr(runner, "is_docker_available", lambda: False)
-    ds = tmp_path / "train.csv"
-    ds.write_text("a,b,target\n1,2,0\n3,4,1\n5,6,0\n")
-
-    script = (
-        "import os, json\n"
-        "p = os.environ['DATASET_PATH']\n"
-        "assert os.path.exists(p), 'dataset missing at ' + p\n"
-        "assert p.lower().endswith('.csv'), 'wrong extension handed off: ' + p\n"
-        "with open(p) as f:\n"
-        "    assert len(f.readlines()) == 4\n"
-        "with open(os.environ['METRICS_PATH'], 'w') as f:\n"
-        "    json.dump({'metric_name': 'F1', 'metric_value': 0.5, 'metrics': {}}, f)\n"
-        "print('ok')\n"
-    )
-    res = runner.execute_sandboxed_experiment(script, str(ds), timeout_sec=60,
-                                              extra_env={"TEST_PATH": "", "TARGET_COL": "target"})
-    assert res["exitCode"] == 0, res["stderr"]
-    assert res["success"] is True
-    assert res["metrics"]["metric_value"] == 0.5
-
-
-def test_process_sandbox_can_import_the_local_ml_runtime(tmp_path, monkeypatch):
-    """Regression for Windows: isolated experiments need the same ML stack as the API."""
-    monkeypatch.setattr(runner, "is_docker_available", lambda: False)
-    ds = tmp_path / "train.csv"
-    ds.write_text("a,target\n1,0\n2,1\n")
-    res = runner.execute_sandboxed_experiment(
-        "import numpy, pandas, sklearn\nprint('ml-runtime-ready')",
-        str(ds), timeout_sec=30,
-    )
-    assert res["success"] is True, res["stderr"]
-    assert "ml-runtime-ready" in res["stdout"]
-
-
-def test_process_sandbox_reports_failure_honestly(tmp_path, monkeypatch):
+def test_process_sandbox_is_refused_without_docker(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "is_docker_available", lambda: False)
     ds = tmp_path / "train.csv"
     ds.write_text("a\n1\n")
-    res = runner.execute_sandboxed_experiment("raise RuntimeError('boom')", str(ds), timeout_sec=30)
-    assert res["exitCode"] != 0
-    assert res["success"] is False
-    assert "boom" in res["stderr"]
-    assert res["metrics"] == {}
-
-
-def test_process_sandbox_does_not_inherit_application_secrets(tmp_path, monkeypatch):
-    monkeypatch.setattr(runner, "is_docker_available", lambda: False)
-    monkeypatch.setenv("OPENAI_API_KEY", "must-not-reach-generated-code")
-    ds = tmp_path / "train.csv"
-    ds.write_text("a\n1\n")
-    script = (
-        "import os\n"
-        "assert 'OPENAI_API_KEY' not in os.environ\n"
-    )
-    result = runner.execute_sandboxed_experiment(script, str(ds), timeout_sec=30)
-    assert result["success"] is True, result["stderr"]
+    with pytest.raises(RuntimeError, match="requires Docker"):
+        runner.execute_sandboxed_experiment("print('must not run')", str(ds), timeout_sec=30)
 
 
 # ---------------------------------------------------------------------------

@@ -11,18 +11,19 @@ CONFIG_PATH_2 = os.path.join(os.path.dirname(os.path.dirname(__file__)), "config
 DEFAULT_IDENTITY = {
     "project": {
         "name": "Atlas",
-        "type": "AI research assistant",
-        "description": "Atlas is a general-purpose AI assistant with autonomous deep research, reasoning, machine learning, and software execution capabilities.",
-        "website": "https://github.com/ToshitSai/automl-scientist",
-        "github": "https://github.com/ToshitSai/automl-scientist",
+        "type": "AI Research Intelligence Assistant",
+        "description": "Atlas AI is an advanced AI research intelligence and orchestration assistant designed for scientific planning, deep research, reasoning, document analysis, and autonomous experimentation.",
+        "purpose": "Research assistance, reasoning, information retrieval, document analysis, experimentation support, and AI-powered knowledge management.",
+        "website": "https://github.com/ToshitSai/atlas",
+        "github": "https://github.com/ToshitSai/atlas",
         "creator": {
             "name": "Toshit Sai Galam",
             "role": "Founder / Creator",
             "education": "B.Tech CSE (AI/ML)",
-            "focus": "AI, machine learning, software engineering, and autonomous AI research",
-            "bio": "Toshit Sai Galam is a B.Tech Computer Science student specializing in Artificial Intelligence and Machine Learning. He is developing Atlas as a general-purpose AI assistant with autonomous research capabilities.",
-            "projects": ["Atlas"],
-            "website": "",
+            "focus": "Artificial intelligence, machine learning, autonomous agent architectures, and LLM fine-tuning",
+            "bio": "Toshit Sai Galam is a B.Tech Computer Science student specializing in Artificial Intelligence and Machine Learning. He is the founder and creator of Atlas AI, developing it as an autonomous AI research intelligence assistant.",
+            "projects": ["Atlas AI"],
+            "website": "https://github.com/ToshitSai/atlas",
             "github": "https://github.com/ToshitSai",
             "linkedin": ""
         }
@@ -55,9 +56,10 @@ def get_public_project_info() -> Dict[str, Any]:
     """Returns ONLY public project identity fields."""
     raw = load_project_identity().get("project", {})
     return {
-        "name": raw.get("name", "AI Scientist"),
-        "type": raw.get("type", "AI research assistant"),
+        "name": raw.get("name", "Atlas AI"),
+        "type": raw.get("type", "AI Research Intelligence Assistant"),
         "description": raw.get("description", ""),
+        "purpose": raw.get("purpose", "Research assistance, reasoning, information retrieval, document analysis, experimentation support, and AI-powered knowledge management."),
         "website": raw.get("website", ""),
         "github": raw.get("github", ""),
         "creator": get_public_creator_profile()
@@ -68,7 +70,7 @@ def get_public_project_info() -> Dict[str, Any]:
 # Patterns & Semantic Matching
 # --------------------------------------------------------------------------- #
 
-# Explicit queries about ChatGPT / OpenAI (Must NOT route to AI Scientist creator)
+# Explicit queries about ChatGPT / OpenAI (Must NOT route to Atlas creator)
 CHATGPT_OPENAI_RE = re.compile(
     r"\b(who (created|built|made|founded|developed)\s+(chatgpt|openai|gpt|gpt-4|gpt-3\.5|gpt-4o|dall-e|sam altman))\b"
     r"|\b(what is (openai|chatgpt))\b"
@@ -86,27 +88,43 @@ PROVIDER_IDENTITY_LEAK_RE = re.compile(
     r"\b(?:i am|i'm|i am an|i'm an|my specific version was|this version was|this assistant was|this ai was)"
     r"\s+(?:created|built|developed|founded|made|trained|launched)\s+by\s+"
     r"(?:mistral\s+ai|openai|anthropic|google|deepmind|gemini|claude|chatgpt|gpt)\b"
-    r"|\b(?:mistral\s+ai|openai|anthropic|google|deepmind|gemini|claude|chatgpt)\s+(?:created|built|developed|founded|made|trained|launched)\s+(?:me|you|this\s+(?:assistant|app|ai|project)|atlas|ai\s+scientist)\b",
+    r"|\b(?:mistral\s+ai|openai|anthropic|google|deepmind|gemini|claude|chatgpt)\s+(?:created|built|developed|founded|made|trained|launched)\s+(?:me|you|this\s+(?:assistant|app|ai|project)|atlas|atlas ai|ai\s+scientist)\b",
     re.IGNORECASE,
 )
 
-# Queries about underlying model powering Atlas
+# Conflation between creator and assistant ("Toshit the AI assistant")
+CONFLATION_LEAK_RE = re.compile(
+    r"\b(toshit\s+(?:also\s+known\s+as\s+toshit\s+)?(?:the\s+)?(?:ai\s+)?(?:research\s+)?(?:intelligence\s+)?assistant)\b"
+    r"|\b(created\s+by\s+atlas)\b"
+    r"|\b(atlas\s+created\s+(itself|myself))\b",
+    re.IGNORECASE,
+)
+
+# Queries about underlying model powering Atlas vs application distinction
 MODEL_POWER_RE = re.compile(
-    r"\b(what (model|llm|engine|architecture)\s+(powers|drives|runs|is behind)\s+(you|atlas|ai scientist))\b"
+    r"\b(what (model|llm|engine|architecture)\s+(powers|drives|runs|is behind)\s+(you|atlas|atlas ai|ai scientist))\b"
+    r"|\b(which\s+model\s+powers\s+(atlas|atlas ai|you))\b"
     r"|\b(what model powers you)\b"
     r"|\b(what model are you based on)\b"
-    r"|\b(are you (powered by|using|run on)\s+(mistral|openai|gemini|anthropic|claude|gpt))\b"
+    r"|\b(are you (powered by|using|run on)\s+(mistral|openai|gemini|anthropic|claude|gpt|qwen))\b"
     r"|\b(are you (chatgpt|gpt-4|openai|a gpt|an openai model))\b"
     r"|\b(what llm are you using)\b",
     re.IGNORECASE
 )
 
+APP_VS_MODEL_RE = re.compile(
+    r"\b(is\s+atlas(\s+ai)?\s+(itself\s+)?(an?\s+)?(language\s+model|llm|model)\s+or\s+(an?\s+)?(ai\s+)?(application|system|platform|orchestrator|software|app))\b"
+    r"|\b(are\s+you\s+(an?\s+)?(ai\s+)?(language\s+model|llm|model)\s+or\s+(an?\s+)?(ai\s+)?(application|software|app|system|platform))\b"
+    r"|\b(difference\s+between\s+atlas\s+and\s+(its\s+)?(underlying\s+)?(models|llms))\b",
+    re.IGNORECASE
+)
+
 # Creator / Founder / Builder of Atlas ("you" / "u")
 CREATOR_RE = re.compile(
-    r"\b(who('s|\s+(is|was|are|were))\s+(the\s+|your\s+|ur\s+|a\s+)?(founder|creator|author|builder|developer|maker|owner|designer)\s*(of\s+(you|u|atlas|ai scientist|this project|this assistant|this app|this platform|this bot|this ai))?)\b"
-    r"|\b(who\s+(created|built|made|founded|developed|designed|authored|started|established)\s+(you|u|this assistant|this app|this platform|atlas|ai scientist|this project|this bot|this ai|this))\b"
-    r"|\b(who('s|\s+is)\s+behind\s+(you|u|this project|atlas|ai scientist|this assistant|this platform|this app|this bot|this ai))\b"
-    r"|\b(who\s+(owns|started|established)\s+(you|u|atlas|ai scientist|this project|this assistant|this app|this bot))\b"
+    r"\b(who('s|\s+(is|was|are|were))\s+(the\s+|your\s+|ur\s+|a\s+)?(founder|creator|author|builder|developer|maker|owner|designer)\s*(of\s+(the\s+)?(you|u|atlas|atlas ai|ai scientist|this project|this assistant|this app|this platform|this bot|this ai))?)\b"
+    r"|\b(who\s+(created|built|made|founded|developed|designed|authored|started|established)\s+(the\s+)?(you|u|this assistant|this app|this platform|atlas|atlas ai|ai scientist|this project|this bot|this ai|this))\b"
+    r"|\b(who('s|\s+is)\s+behind\s+(the\s+)?(you|u|this project|atlas|atlas\s+project|atlas\s+ai|ai scientist|this assistant|this platform|this app|this bot|this ai))\b"
+    r"|\b(who\s+(owns|started|established)\s+(the\s+)?(you|u|atlas|atlas ai|ai scientist|this project|this assistant|this app|this bot))\b"
     r"|\b(who('s|\s+is)\s+the\s+(creator|founder|author|builder|developer|maker|owner|designer)\b)"
     r"|\b(what\s+is\s+(the\s+name\s+of\s+)?(your|ur)?\s*creator'?s\s+name)\b"
     r"|\b(who\s+is\s+toshit(\s+sai)?(\s+galam)?)\b",
@@ -126,14 +144,28 @@ HALLUCINATED_IDENTITY_PATTERNS = [
 
 
 def _build_authoritative_project_identity_response() -> str:
-    """Return the canonical Atlas project identity response."""
+    """Return the canonical Atlas AI project identity response."""
+    info = get_public_project_info()
+    display_name = info["name"] if re.search(r"\bAI\b", info["name"], re.I) else f"{info['name']} AI"
+    creator = info["creator"]
+    return (
+        f"**{display_name}** was created and developed by **{creator['name']}**.\n\n"
+        f"Toshit is a {creator['education']} student specializing in Artificial Intelligence and Machine Learning. "
+        f"He developed {display_name} as an advanced {info['type']} with autonomous deep research, reasoning, "
+        f"document analysis, and experimentation capabilities.\n\n"
+        f"**Core Purpose:** {info['purpose']}"
+    )
+
+
+def _build_app_vs_model_explanation() -> str:
+    """Return the authoritative distinction between Atlas AI application and underlying LLMs."""
     info = get_public_project_info()
     creator = info["creator"]
     return (
-        f"{info['name']} was created by **{creator['name']}**.\n\n"
-        f"He is a {creator['education']} student specializing in Artificial Intelligence and Machine Learning "
-        f"and is developing {info['name']} as a general-purpose AI assistant with autonomous research capabilities.\n\n"
-        f"{info['name']} is designed to combine conversational AI, reasoning, tools, and deep autonomous research."
+        f"**{info['name']} is an AI application, not a language model by itself.** It was created by **{creator['name']}**.\n\n"
+        f"It coordinates model calls and research tools as an orchestration layer. "
+        f"The application can route requests to language models configured for this deployment. "
+        f"{configured_model_identity()} The active model may vary by task; I can't identify an unconfigured model."
     )
 
 
@@ -145,7 +177,7 @@ def _response_has_provider_identity_leak(response_text: str) -> bool:
     if not text:
         return False
 
-    if PROVIDER_IDENTITY_LEAK_RE.search(text):
+    if PROVIDER_IDENTITY_LEAK_RE.search(text) or CONFLATION_LEAK_RE.search(text):
         return True
 
     if re.search(r"\b(?:i am|i'm)\s+(?:mistral\s+ai|openai|anthropic|gemini|google|deepmind|claude|chatgpt|gpt)\b", text, re.IGNORECASE):
@@ -163,21 +195,22 @@ def _response_has_provider_identity_leak(response_text: str) -> bool:
     if not provider_claims:
         return False
 
-    if re.search(r"\b(?:created|built|developed|founded|made|trained|launched)\b.*\b(?:me|you|this|atlas|ai scientist)\b", text, re.IGNORECASE):
+    if re.search(r"\b(?:created|built|developed|founded|made|trained|launched)\s+by\s+(?:mistral\s+ai|openai|anthropic|google|deepmind|gemini|claude|chatgpt)\b", text, re.IGNORECASE):
+        return True
+    if re.search(r"\b(?:mistral\s+ai|openai|anthropic|google|deepmind|gemini|claude|chatgpt)\s+(?:created|built|developed|founded|made|trained|launched)\s+(?:me|you|atlas)\b", text, re.IGNORECASE):
         return True
 
     return False
 
 
 def sanitize_llm_identity_hallucinations(response_text: str, user_message: str = "") -> str:
-    """Reject provider identity leakage only for an Atlas identity question.
-
-    Provider names can occur legitimately in an answer about a third party or a
-    technical topic.  Replacing such an answer with the creator profile would
-    turn unrelated questions into a stale identity response.
-    """
+    """Reject provider identity leakage or creator-product conflation for identity queries."""
     if CHATGPT_OPENAI_RE.search(user_message):
         return response_text
+
+    # Conflation cleanup: If response says Toshit is the assistant, fix it immediately
+    if CONFLATION_LEAK_RE.search(response_text):
+        return _build_authoritative_project_identity_response()
 
     if not is_identity_intent(user_message):
         return response_text
@@ -190,7 +223,7 @@ def sanitize_llm_identity_hallucinations(response_text: str, user_message: str =
 # Follow-up questions about the creator (education, background, projects)
 CREATOR_STUDY_RE = re.compile(
     r"\b(what\s+(does|did)\s+(he|she|they|your creator|toshit)\s+(study|studied|major in))\b"
-    r"|\b(what\s+is\s+(his|her|their|your creator'?s)\s+(education|degree|qualification|qualification))\b"
+    r"|\b(what\s+is\s+(his|her|their|your creator'?s)\s+(educational\s+)?(education|degree|qualification|background))\b"
     r"|\b(where\s+does\s+he\s+study)\b",
     re.IGNORECASE
 )
@@ -210,10 +243,10 @@ CREATOR_PROJECTS_RE = re.compile(
 )
 
 PROJECT_INFO_RE = re.compile(
-    r"\b(what\s+is\s+(atlas|ai\s+scientist))\b"
-    r"|\b(tell\s+me\s+about\s+(atlas|ai\s+scientist))\b"
-    r"|\b(what\s+does\s+(atlas|ai\s+scientist)\s+do)\b"
-    r"|\b(what\s+is\s+the\s+purpose\s+of\s+(atlas|ai\s+scientist))\b",
+    r"\b(what\s+is\s+(the\s+)?(core\s+)?(purpose|mission|goal|objective)\s+of\s+(atlas|atlas\s+ai|ai\s+scientist))\b"
+    r"|\b(what\s+is\s+(atlas|atlas\s+ai|ai\s+scientist))\b"
+    r"|\b(tell\s+me\s+about\s+(atlas|atlas\s+ai|ai\s+scientist))\b"
+    r"|\b(what\s+does\s+(atlas|atlas\s+ai|ai\s+scientist)\s+do)\b",
     re.IGNORECASE
 )
 
@@ -223,47 +256,47 @@ SELF_RE = re.compile(r"^\s*(?:who|what)\s+(?:are|is)\s+(?:you|this assistant|thi
 def identity_system_instruction() -> str:
     """Authoritative, config-derived instruction for any LLM answer path."""
     info = get_public_project_info()
-    creator = info["creator"].get("name")
-    creator_clause = f"Its configured public creator is {creator}." if creator else "Its creator profile is not configured."
+    creator = info["creator"].get("name", "Toshit Sai Galam")
     return (
-        f"You are the assistant operating inside the {info['name']} application. "
-        f"The application identity is authoritative. "
-        f"{creator_clause} When the user asks who created, founded, built, developed, or owns {info['name']}, "
-        f"answer using the configured {info['name']} project profile. Do not substitute the identity of the underlying "
-        "language model provider. The underlying model/provider is an implementation detail unless the user explicitly asks about it. "
-        "Never invent creator information. If creator information is not configured, say that it is not available. "
-        f"For 'who are you', answer as {info['name']}, not as Mistral/ChatGPT/OpenAI/Claude/Gemini."
+        f"You are Atlas AI, a dedicated AI Research Intelligence Assistant created by {creator}. "
+        f"The application identity is authoritative: {creator} is the human founder/creator, and Atlas AI is the assistant. "
+        "Never conflate the creator with the assistant (never say 'Toshit the assistant'). "
+        f"When the user asks who created, founded, built, or developed Atlas, state clearly that it was created by {creator}. "
+        "Atlas AI is an AI research application and multi-agent system, which coordinates tools, memory, and model routing. "
+        "Do not substitute the identity of third-party model providers (OpenAI, Google, Anthropic, Mistral) as your creator. "
+        "Never invent personal information about the creator beyond their public background."
     )
 
 
-def configured_model_identity() -> Optional[str]:
-    """Return only explicitly configured provider/model information."""
-    providers = (("OPENAI", "OPENAI_API_KEY", "OPENAI_MODEL"),
-                 ("Gemini", "GEMINI_API_KEY", "GEMINI_MODEL"),
-                 ("Anthropic", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"),
-                 ("Mistral", "MISTRAL_API_KEY", "MISTRAL_MODEL"))
-    for provider, key, model in providers:
-        if os.environ.get(key):
-            return f"{provider} / {os.environ.get(model, 'configured default')}"
-    return None
+def configured_model_identity() -> str:
+    """Return configured model or routing architecture."""
+    providers = []
+    if os.environ.get("LOCAL_LLM_BASE_URL"):
+        providers.append(f"Local Gen-4 Qwen3-1.7B ({os.environ.get('LOCAL_LLM_MODEL', 'qwen3-17b-gen4-qlora')})")
+    if os.environ.get("GEMINI_API_KEY"):
+        providers.append("Google Gemini (Gemini 2.5 Flash Lite)")
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        providers.append("Anthropic (Claude Sonnet 4.6)")
+    if os.environ.get("OPENAI_API_KEY"):
+        providers.append("OpenAI (GPT-4o-mini)")
+    if os.environ.get("MISTRAL_API_KEY"):
+        providers.append("Mistral (Mistral Small)")
+    
+    if providers:
+        return "Hybrid Model Architecture using: " + ", ".join(providers)
+    return "The exact configured underlying model information is unavailable in this runtime."
 
 
 def classify_identity_query(message: str) -> Optional[str]:
-    """
-    Categorizes message into an identity sub-type:
-    - None if NOT an identity query or if explicitly asking about ChatGPT/OpenAI.
-    - "CREATOR" for founder/creator of AI Scientist.
-    - "CREATOR_STUDY" for education follow-up.
-    - "CREATOR_BACKGROUND" for focus/background follow-up.
-    - "CREATOR_PROJECTS" for projects/work follow-up.
-    - "PROJECT_INFO" for what is AI Scientist.
-    - "MODEL_POWER" for underlying model question.
-    """
+    """Categorizes message into an identity sub-type."""
     msg = message.strip()
 
-    # If the user is explicitly asking about ChatGPT / OpenAI, do NOT intercept as AI Scientist identity
+    # If the user is explicitly asking about ChatGPT / OpenAI, do NOT intercept as Atlas identity
     if CHATGPT_OPENAI_RE.search(msg):
         return None
+
+    if APP_VS_MODEL_RE.search(msg):
+        return "APP_VS_MODEL"
 
     if MODEL_POWER_RE.search(msg):
         return "MODEL_POWER"
@@ -302,11 +335,14 @@ def handle_identity_response(message: str, last_topic: Optional[str] = None) -> 
 
     if sub_type == "CREATOR":
         response_text = (
-            f"{info['name']} was created by **{creator['name']}**.\n\n"
-            f"He is a {creator['education']} student specializing in Artificial Intelligence and Machine Learning "
-            f"and is developing {info['name']} as a general-purpose AI assistant with autonomous research capabilities.\n\n"
-            f"{info['name']} is designed to combine conversational AI, reasoning, tools, and deep autonomous research."
+            f"**{info['name']}** was created and developed by **{creator['name']}**.\n\n"
+            f"Toshit is a {creator['education']} student specializing in Artificial Intelligence and Machine Learning "
+            f"and is developing {info['name']} as an AI research intelligence assistant with autonomous reasoning, "
+            f"document analysis, and multi-model orchestration capabilities."
         )
+
+    elif sub_type == "APP_VS_MODEL":
+        response_text = _build_app_vs_model_explanation()
 
     elif sub_type == "CREATOR_STUDY":
         response_text = (
@@ -331,34 +367,38 @@ def handle_identity_response(message: str, last_topic: Optional[str] = None) -> 
     elif sub_type == "PROJECT_INFO":
         response_text = (
             f"**{info['name']}** is a {info['type']} created by **{creator['name']}**.\n\n"
-            f"{info['description']}\n\n"
+            f"**Purpose:** {info['purpose']}\n\n"
             f"Key Capabilities:\n"
-            f"- **Autonomous Research Loop**: Planning, literature review, baseline training, hypothesis generation, and experiment execution.\n"
-            f"- **General Assistance**: Answering questions across mathematics, coding, logic, and general knowledge.\n"
-            f"- **Dataset Discovery**: Integrating directly with Hugging Face Hub for real dataset inspection and analysis."
+            f"- **Autonomous Research Loop**: Multi-step hypothesis planning, experimental design, and literature synthesis.\n"
+            f"- **Model Routing**: Requests can use models configured for this deployment; {configured_model_identity()}\n"
+            f"- **Unified RAG with CRAG**: Multi-document ingestion, dense semantic search, and corrective grounding.\n"
+            f"- **Persistent Research Memory**: Layer 3 multi-session memory tracking verified research hypotheses."
         )
 
     elif sub_type == "MODEL_POWER":
-        model = configured_model_identity()
-        response_text = (f"{info['name']} is the application created by **{creator['name']}**. "
-                         + (f"Its currently configured model/provider is **{model}**."
-                            if model else "I don't have access to the exact configured underlying model information right now."))
+        model_desc = configured_model_identity()
+        response_text = (
+            f"**{info['name']}** is an AI application created by **{creator['name']}**. "
+            f"It can route work through models configured for this deployment. {model_desc}"
+        )
 
     elif sub_type == "SELF":
-        response_text = f"I'm **{info['name']}**, a {info['type']} created by **{creator['name']}**. {info['description']}"
+        response_text = (
+            f"I am **{info['name']}**, an {info['type']} created by **{creator['name']}**.\n\n"
+            f"My purpose is to provide {info['purpose'].lower()}"
+        )
 
     else:
-        # Fallback if unhandled sub_type
-        response_text = (
-            f"I don't have that specific information in my public creator profile."
-        )
+        if CHATGPT_OPENAI_RE.search(message):
+            response_text = (
+                f"No. I am **{info['name']}**, a separate AI research application created by **{creator['name']}**. "
+                "The exact model configured for this deployment is not available to me right now."
+            )
+        else:
+            response_text = _build_authoritative_project_identity_response()
 
     return {
         "intent": "PROJECT_IDENTITY",
-        "taskType": "identity",
-        "response": response_text,
-        "action": "NONE",
-        "projectId": None,
-        "pendingAction": None,
-        "lastTopic": "ai scientist identity"
+        "subType": sub_type,
+        "response": response_text
     }

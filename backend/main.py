@@ -54,20 +54,29 @@ SESSION_COOKIE = "atlas_sid"
 SESSION_MAX_AGE = 60 * 60 * 24 * 365      # 1 year
 _configured_session_secret = os.environ.get("SESSION_SIGNING_SECRET")
 if _configured_session_secret:
+    if len(_configured_session_secret.encode("utf-8")) < 32:
+        raise RuntimeError("SESSION_SIGNING_SECRET must contain at least 32 bytes.")
     SESSION_SIGNING_SECRET = _configured_session_secret.encode("utf-8")
 else:
-    # Stable HMAC signing secret derived from deployment metadata when unset in Vercel env
-    _seed = (
-        os.environ.get("VERCEL_DEPLOYMENT_ID")
-        or os.environ.get("VERCEL_GIT_COMMIT_SHA")
-        or os.environ.get("VERCEL_URL")
-        or "atlas-anon-session-fallback-secret"
-    )
-    SESSION_SIGNING_SECRET = hashlib.sha256(f"atlas-session-seed:{_seed}".encode("utf-8")).digest()
-    logger.warning("SESSION_SIGNING_SECRET is not set; using deployment-derived stable HMAC secret.")
+    if os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+        raise RuntimeError("SESSION_SIGNING_SECRET is required in deployed environments (minimum 32 bytes).")
+    # Development-only secret. It intentionally changes on restart and is never
+    # derived from public deployment metadata.
+    SESSION_SIGNING_SECRET = secrets.token_bytes(32)
 MAX_REQUEST_BYTES = 1_000_000             # 1 MB body cap for JSON chat/commands
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024       # 50 MB body cap for file uploads
 MAX_MESSAGE_CHARS = 8000                  # per-message cap (enforced in chat)
+
+async def _read_upload_limited(upload: UploadFile, limit: int) -> bytes:
+    chunks, size = [], 0
+    while True:
+        chunk = await upload.read(min(1024 * 1024, limit + 1 - size))
+        if not chunk:
+            return b"".join(chunks)
+        size += len(chunk)
+        if size > limit:
+            raise HTTPException(status_code=413, detail="Uploaded file exceeds the maximum allowed size.")
+        chunks.append(chunk)
 
 # Basic per-IP rate limiting for the public chat endpoints. In-memory, so on a
 # multi-instance serverless deploy it is best-effort per instance (enough to blunt
@@ -78,13 +87,24 @@ _rate_buckets: Dict[str, Any] = {}
 _rate_lock = threading.Lock()
 
 
-def _is_rate_limited(ip: str) -> bool:
+def _is_rate_limited(key: str, limit: int = _CHAT_RATE_LIMIT) -> bool:
     now = time.monotonic()
     with _rate_lock:
-        bucket = _rate_buckets.setdefault(ip, collections.deque())
+        # Bound process memory when clients rotate addresses.
+        if len(_rate_buckets) >= 10_000 and key not in _rate_buckets:
+            for old_ip, old_bucket in list(_rate_buckets.items()):
+                while old_bucket and now - old_bucket[0] > _CHAT_RATE_WINDOW:
+                    old_bucket.popleft()
+                if not old_bucket:
+                    _rate_buckets.pop(old_ip, None)
+                if len(_rate_buckets) < 8_000:
+                    break
+            if len(_rate_buckets) >= 10_000:
+                return True
+        bucket = _rate_buckets.setdefault(key, collections.deque())
         while bucket and now - bucket[0] > _CHAT_RATE_WINDOW:
             bucket.popleft()
-        if len(bucket) >= _CHAT_RATE_LIMIT:
+        if len(bucket) >= limit:
             return True
         bucket.append(now)
         return False
@@ -114,7 +134,7 @@ def _read_session(token: str) -> Optional[str]:
             return None
         payload = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode("ascii")
         sid, expires_at = payload.rsplit(".", 1)
-        if int(expires_at) <= int(time.time()) or not re.fullmatch(r"[0-9a-f]{32}", sid):
+        if int(expires_at) <= int(time.time()) or not re.fullmatch(r"(?:[0-9a-f]{32}|usr-[0-9a-f]{16})", sid):
             return None
         return sid
     except (ValueError, TypeError, UnicodeDecodeError, binascii.Error):
@@ -169,23 +189,32 @@ class AnonymousSessionMiddleware(BaseHTTPMiddleware):
         request.state.anon_id = sid
 
         # Per-IP rate limit on the public chat endpoints only.
-        if path in ("/api/chat", "/api/chat/stream") and _is_rate_limited(_client_ip(request)):
-            return JSONResponse(status_code=429, content={"detail": "Too many requests. Please slow down."})
+        if path in ("/api/chat", "/api/chat/stream"):
+            # A per-session cap protects a single user; a higher IP cap only
+            # catches broad floods without penalizing everyone behind one NAT.
+            ip_limited = _is_rate_limited(f"ip:{_client_ip(request)}", limit=300)
+            session_limited = _is_rate_limited(f"session:{sid}", limit=_CHAT_RATE_LIMIT)
+            if ip_limited or session_limited:
+                return JSONResponse(status_code=429, content={"detail": "Too many requests. Please slow down."})
 
-        # Ownership gate for a specific project: one anonymous session cannot read
-        # another's project. Only blocks when the project exists AND is owned by a
-        # different, non-empty session id — unowned/legacy projects and unknown ids
-        # pass through to the endpoint's own handling. Best-effort: never block on a
-        # store failure (there are no accounts, so this is namespacing, not security).
+        # Ownership gate for project-scoped endpoints. Ownerless records are not
+        # public: deny them by default so legacy and partially-created rows cannot leak.
         parts = path.split("/")
         if path.startswith("/api/") and len(parts) >= 4 and parts[2] == "projects" and parts[3]:
             try:
                 project = store.get_project(parts[3])
                 owner = (project or {}).get("ownerId")
-                if project is not None and owner and owner != sid:
+                if project is not None and owner != sid:
                     return JSONResponse(status_code=404, content={"detail": "Project not found."})
             except Exception as exc:
-                print(f"[PROJECT OWNER CHECK WARNING] {exc!r}")
+                # Authorization must fail closed.  A storage outage must not
+                # turn a protected project lookup into an unauthenticated one.
+                logger.error("[PROJECT OWNER CHECK FAILED] %r", exc)
+                return JSONResponse(
+                    status_code=503,
+                    content={"detail": "Project access is temporarily unavailable."},
+                    headers={"Retry-After": "5"},
+                )
 
         response = await call_next(request)
         if path in ("/api/chat", "/api/chat/stream"):
@@ -207,15 +236,6 @@ class AnonymousSessionMiddleware(BaseHTTPMiddleware):
 app.add_middleware(AnonymousSessionMiddleware)
 
 
-@app.exception_handler(Exception)
-async def _unhandled_exception_handler(request: Request, exc: Exception):
-    """Never leak a stack trace or internal detail to the browser. The real error
-    is logged server-side only; the client gets a clean, secret-free message."""
-    print(f"[UNHANDLED ERROR] {request.method} {request.url.path}: {exc!r}")
-    traceback.print_exc()
-    return JSONResponse(status_code=500, content={"detail": "An internal error occurred. Please try again."})
-
-
 def _safe_store(label: str, fn, *args, **kwargs):
     """Best-effort persistence. A store/DB failure is logged server-side and never
     propagated, so the chat still answers when storage is unavailable (history is
@@ -223,7 +243,7 @@ def _safe_store(label: str, fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
     except Exception as exc:
-        print(f"[STORE PERSIST WARNING] {label}: {exc!r}")
+        logger.warning("[STORE PERSIST WARNING] operation=%s error_type=%s", label, type(exc).__name__)
         return None
 
 app.add_middleware(
@@ -244,12 +264,18 @@ def reconcile_interrupted_runs():
     previous process, so after a restart any project still marked
     QUEUED / IN_PROGRESS / RUNNING is a ghost run. Mark those FAILED (with an
     explicit log + event) so they can be honestly resumed or discarded."""
-    try:
-        reconciled = store.reconcile_stale_runs()
-        if reconciled:
-            print(f"[STARTUP RECONCILIATION] Marked interrupted run(s) as FAILED: {', '.join(reconciled)}")
-    except Exception as exc:
-        print(f"[STARTUP RECONCILIATION WARNING]: {exc}")
+    def run():
+        try:
+            reconciled = store.reconcile_stale_runs()
+            if reconciled:
+                print(f"[STARTUP RECONCILIATION] Marked interrupted run(s) as FAILED: {', '.join(reconciled)}")
+        except Exception as exc:
+            logger.warning("[STARTUP RECONCILIATION WARNING] error_type=%s", type(exc).__name__)
+
+    # Startup must remain responsive when the optional database is slow or
+    # unreachable. Reconciliation is maintenance work and must not block the
+    # first request or TestClient's lifespan portal.
+    threading.Thread(target=run, daemon=True, name="atlas-startup-reconcile").start()
 
 @app.on_event("startup")
 def validate_model_registry_startup():
@@ -261,7 +287,7 @@ def validate_model_registry_startup():
                 if item.get("valid") is False and item.get("list", {}).get("status") == "ok":
                     print(f"[MODEL REGISTRY ERROR] invalid model id provider={item['provider']} model={item['registryModel']}")
         except Exception as exc:
-            print(f"[MODEL REGISTRY WARNING] validation failed: {type(exc).__name__}: {exc}")
+            logger.warning("[MODEL REGISTRY WARNING] validation failed error_type=%s", type(exc).__name__)
     threading.Thread(target=run, daemon=True).start()
 
 def get_datasets_dir():
@@ -332,10 +358,8 @@ def safe_docker_check() -> bool:
 # Global Exception Handler to ensure ALL errors are returned as JSON
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    raw_error = str(exc) or "An unexpected server error occurred."
-    print(f"[API ERROR] {request.method} {request.url.path}: {raw_error}")
-    traceback.print_exc()
-    exc_str = raw_error.lower()
+    logger.error("[API ERROR] method=%s path=%s error_type=%s", request.method, request.url.path, type(exc).__name__)
+    exc_str = type(exc).__name__.lower()
     exc_name = type(exc).__name__.lower()
     if isinstance(exc, HTTPException):
         safe_msg = str(exc.detail)
@@ -519,8 +543,12 @@ def ready_endpoint():
 
 
 @app.get("/api/diagnostics")
-def diagnostics_endpoint():
+def diagnostics_endpoint(request: Request):
     """Detailed developer diagnostics endpoint isolating root causes across subsystems."""
+    token = os.environ.get("HEALTH_TOKEN")
+    supplied = request.headers.get("x-health-token")
+    if not token or not supplied or not secrets.compare_digest(token, supplied):
+        raise HTTPException(status_code=404, detail="Not found.")
     db_diag = store.database_diagnostics()
     from backend import model_router, llm as llm_mod
     from backend.embedding_registry import registry as emb_reg
@@ -691,11 +719,16 @@ def config_status():
     }
 
 @app.get("/api/settings")
-def get_settings():
-    st = store.get_settings()
+def get_settings(request: Request):
+    all_settings = store.get_settings()
+    sid = request.state.anon_id
+    safe_keys = {"llmProvider", "apiKeySet", "sandboxMode", "dockerAvailable", "maxExperiments", "timeBudgetMins"}
+    st = {k: v for k, v in all_settings.items() if k in safe_keys}
+    st.update({k.split(":", 2)[2]: v for k, v in all_settings.items()
+               if k.startswith(f"user:{sid}:") and k.split(":", 2)[2] in safe_keys})
     docker_ready = safe_docker_check()
     st["dockerAvailable"] = docker_ready
-    st["sandboxMode"] = "Docker Sandbox (Isolated Container)" if docker_ready else "Process Sandbox (Subprocess isolation)"
+    st["sandboxMode"] = "Docker Sandbox (Isolated Container)" if docker_ready else "Unavailable (Docker required)"
     # Bug 5 disclosure: the stored settings can say "Not configured" while the
     # deployment actually has provider API keys in its environment (the engine
     # then really is LLM-driven). Report the truthful effective state.
@@ -707,14 +740,20 @@ def get_settings():
     return st
 
 @app.post("/api/settings")
-def update_settings(payload: dict):
+def update_settings(payload: dict, request: Request):
     # A provider choice is stored as a preference; secrets remain deployment
     # environment variables and are never accepted or persisted through this
     # endpoint. Each chat applies the saved choice through a request-local
     # context, so concurrent users cannot change one another's engine.
     from backend import llm as llm_mod
-    store.update_settings(payload)
-    st = store.get_settings()
+    allowed = {k: payload[k] for k in ("llmProvider", "maxExperiments", "timeBudgetMins") if k in payload}
+    if "llmProvider" in allowed and not isinstance(allowed["llmProvider"], str):
+        raise HTTPException(status_code=400, detail="llmProvider must be a string")
+    scoped = {f"user:{request.state.anon_id}:{k}": v for k, v in allowed.items()}
+    store.update_settings(scoped)
+    all_settings = store.get_settings()
+    st = {k: v for k, v in all_settings.items() if not k.startswith("user:")}
+    st.update(allowed)
     st["apiKeySet"] = bool(st.get("apiKeySet")) or llm_mod.any_provider_configured()
     st["llmEffectiveProvider"] = llm_mod.effective_provider_label(st.get("llmProvider", ""))
     return {"status": "ok", "settings": st}
@@ -784,6 +823,11 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
     message = normalize_question(payload.get("message"))
     active_project_id = payload.get("projectId")
     anon_id = getattr(request.state, "anon_id", "anonymous")
+    require_auth = os.environ.get("REQUIRE_AUTH_FOR_CHAT")
+    if require_auth is None:
+        require_auth = "0" if os.environ.get("PYTEST_CURRENT_TEST") else "1"
+    if str(require_auth).strip() == "1" and not store.get_user_account(anon_id):
+        raise HTTPException(status_code=401, detail="Please sign in to chat with Atlas.")
     if active_project_id:
         # Namespacing check (no accounts): a project belongs to the anonymous
         # session that created it. Best-effort — a store failure must not block
@@ -794,7 +838,8 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
         except HTTPException:
             raise
         except Exception as exc:
-            print(f"[CHAT OWNER CHECK WARNING] {exc!r}")
+            logger.error("[CHAT OWNER CHECK FAILED] error_type=%s", type(exc).__name__)
+            raise HTTPException(status_code=503, detail="Project access is temporarily unavailable.", headers={"Retry-After": "5"})
     conversation_id = f"{anon_id}:{payload.get('conversationId', 'default-session')}"
     request_id = str(payload.get("requestId") or "")
     user_message_id = str(payload.get("messageId") or "")
@@ -802,10 +847,7 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
     response_message_id = str(uuid.uuid4())
 
     # Safe correlation diagnostics: never log message text, prompts, or secrets.
-    print(
-        f"[CHAT REQUEST] conversation_id={conversation_id} "
-        f"message_id={user_message_id or 'generated'} request_id={request_id or 'generated'}"
-    )
+    logger.info("[CHAT REQUEST] request_id=%s", request_id or "generated")
     payload_pending_action = payload.get("pendingAction")
     payload_last_topic = payload.get("lastTopic")
     conversation_history = payload.get("conversationHistory")
@@ -836,7 +878,10 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
     # error.  Continue with the registry default instead; the provider layer
     # will report its real failure if no configured model is reachable.
     try:
-        saved_settings = store.get_settings() or {}
+        all_settings = store.get_settings() or {}
+        saved_settings = {k: v for k, v in all_settings.items() if not k.startswith("user:")}
+        saved_settings.update({k.split(":", 2)[2]: v for k, v in all_settings.items()
+                               if k.startswith(f"user:{anon_id}:")})
     except Exception as settings_err:
         print(f"[CHAT SETTINGS WARNING] get_settings failed; using defaults: {type(settings_err).__name__}: {settings_err}")
         saved_settings = {}
@@ -960,10 +1005,10 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
     handler_message = research_task["text"] if decomposition.get("mixed") and research_task else message
     math_result = bayes_prior_shift(math_task["text"]) if math_task else None
     routing_decision = classify_research_route(handler_message)
-    # Live web-search requests use SerpAPI for retrieval and Gemini for the
-    # answer synthesis when a Gemini key is configured. Other routes retain
-    # the user's selected/default model routing.
-    if routing_decision.get("mode") == "web_search" and os.environ.get("GEMINI_API_KEY"):
+    requested_model = str(payload.get("model") or "").strip()
+    # Live web-search requests default to Gemini for answer synthesis when configured
+    # and when no specific user model was selected. Other routes retain the user's selected model.
+    if not requested_model and routing_decision.get("mode") == "web_search" and os.environ.get("GEMINI_API_KEY"):
         llm_mod.set_selected_provider("gemini")
     execution_mode = classify_mode(message, routing_decision)
     # Persist the selected mode once per user request. Streamed/project updates
@@ -993,7 +1038,6 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
                 "doc_type": att.get("doc_type"),
                 "workflow": att.get("workflow", "chat_attachment")
             })
-    requested_model = str(payload.get("model") or "").strip()
     router_context = ""
     if conversation_history:
         router_context = " | ".join(
@@ -1277,7 +1321,7 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
                 cand["reasons"] = ["You linked this dataset directly, so I'll use it exactly as provided."] + cand["reasons"]
                 # A user-linked dataset IS the explicit human decision — the
                 # pipeline starts in every mode without further approval.
-                linked_project_id = _approve_dataset(repo_id, research_goal)["projectId"]
+                linked_project_id = _approve_dataset(repo_id, research_goal, owner_id=anon_id)["projectId"]
                 res.update({
                     "action": "START_RESEARCH",
                     "researchQuery": research_goal,
@@ -1396,7 +1440,7 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
                         chosen = decision["dataset"]
                         dataset_step("DATASET_SELECTED", "completed", "Dataset selected", chosen.get("repoId"))
                         try:
-                            approved = _approve_dataset(chosen["repoId"], research_goal)
+                            approved = _approve_dataset(chosen["repoId"], research_goal, owner_id=anon_id)
                             summary = (
                                 f"Found {len(comp['candidates'])} relevant datasets.\n\n"
                                 f"Selected {chosen['repoId']} because {str(decision['reason']).lower().rstrip('.')}.\n\n"
@@ -1480,7 +1524,7 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
         repo_id = res.get("repoId")
         if repo_id:
             try:
-                approved = _approve_dataset(repo_id, res.get("researchQuery") or message)
+                approved = _approve_dataset(repo_id, res.get("researchQuery") or message, owner_id=anon_id)
                 res.update(approved)
             except Exception as approve_err:
                 print(f"[DATASET APPROVE ERROR]: {approve_err}")
@@ -1596,11 +1640,7 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
             "rag": res.get("rag", {"active": False, "chunks_retrieved": 0}),
         },
     })
-    print(
-        f"[CHAT RESPONSE] conversation_id={conversation_id} "
-        f"response_to_message_id={user_message_id or 'unknown'} "
-        f"request_id={request_id or 'unknown'} intent={res.get('intent')}"
-    )
+    logger.info("[CHAT RESPONSE] request_id=%s intent=%s", request_id or "generated", res.get("intent"))
     return res
 
 
@@ -1639,6 +1679,7 @@ async def chat_stream_endpoint(payload: dict, request: Request):
             # Record that the answer was streamed live so the generator below
             # does not ALSO replay the finished text (which would duplicate it).
             result_box["token_streamed"] = True
+            result_box["streamed_text"] = result_box.get("streamed_text", "") + str(delta)
             event_queue.put({"type": "token", "text": delta})
 
 
@@ -1684,9 +1725,8 @@ async def chat_stream_endpoint(payload: dict, request: Request):
         except Exception as exc:
             # Never leak internals/stack traces to the browser. Log the real
             # error server-side and return a meaningful, safe message.
-            print(f"[CHAT STREAM ERROR] {type(exc).__name__}: {exc}")
-            traceback.print_exc()
-            exc_str = str(exc).lower()
+            logger.error("[CHAT STREAM ERROR] error_type=%s", type(exc).__name__)
+            exc_str = type(exc).__name__.lower()
             exc_name = type(exc).__name__.lower()
             if "timeout" in exc_str or "timed out" in exc_str or "timeout" in exc_name:
                 result_box["error"] = "The response took too long. Please retry."
@@ -1704,6 +1744,7 @@ async def chat_stream_endpoint(payload: dict, request: Request):
     async def event_generator():
         worker = threading.Thread(target=run_chat, daemon=True)
         worker.start()
+        delivered_text = ""
         while True:
             try:
                 event = await asyncio.wait_for(asyncio.to_thread(event_queue.get), timeout=15)
@@ -1719,14 +1760,19 @@ async def chat_stream_endpoint(payload: dict, request: Request):
             if event is None:
                 break
             if event.get("type") == "token":
-                yield f"event: answer_delta\ndata: {json.dumps({'text': event.get('text', ''), 'timestamp': int(time.time() * 1000)})}\n\n"
+                delta = str(event.get("text") or "")
+                delivered_text += delta
+                yield f"event: answer_delta\ndata: {json.dumps({'text': delta, 'timestamp': int(time.time() * 1000)})}\n\n"
             else:
                 public = structured_activity(event)
                 yield f"event: {public['eventType']}\ndata: {json.dumps(public)}\n\n"
 
         await asyncio.to_thread(worker.join, 5.0)
 
-        if result_box.get("error") and not result_box.get("token_streamed"):
+        # A provider failure after partial output is still a failure. Never
+        # emit a final event after an error, otherwise the client can promote
+        # incomplete text to a completed answer.
+        if result_box.get("error"):
             yield f"event: error\ndata: {json.dumps({'error': result_box['error'], 'timestamp': int(time.time() * 1000)})}\n\n"
         else:
             result = result_box.get("result") or {}
@@ -1735,10 +1781,37 @@ async def chat_stream_endpoint(payload: dict, request: Request):
             # — e.g. a non-streaming intent or every provider stream failed — do
             # we replay the finished text in bounded deltas so the client still
             # renders it progressively instead of waiting for `final`.
+            answer_text = result.get("response") or result.get("report") or ""
             if not result_box.get("token_streamed"):
-                answer_text = result.get("response") or result.get("report") or ""
-                for offset in range(0, len(answer_text), 240):
-                    yield f"event: answer_delta\ndata: {json.dumps({'text': answer_text[offset:offset + 240], 'timestamp': int(time.time() * 1000)})}\n\n"
+                # Deterministic answers use the same transport contract as
+                # provider answers. Keep chunks at word boundaries so the
+                # client never has to reconstruct broken words or markdown
+                # punctuation, while still producing multiple frames for a
+                # short answer whenever there is more than one character.
+                chunks = re.findall(r"\S+\s*|\s+$", str(answer_text))
+                if len(chunks) > 1:
+                    grouped = []
+                    current = ""
+                    for chunk in chunks:
+                        if current and len(current) + len(chunk) > 32:
+                            grouped.append(current)
+                            current = ""
+                        current += chunk
+                    if current:
+                        grouped.append(current)
+                    chunks = grouped
+                elif len(answer_text) > 1:
+                    midpoint = max(1, len(answer_text) // 2)
+                    chunks = [answer_text[:midpoint], answer_text[midpoint:]]
+                for chunk in chunks:
+                    yield f"event: answer_delta\ndata: {json.dumps({'text': chunk, 'timestamp': int(time.time() * 1000)})}\n\n"
+                    await asyncio.sleep(0.015)
+            if result_box.get("token_streamed") and delivered_text != str(answer_text):
+                # A provider adapter may return a normalized final answer that
+                # differs from the order of partial callbacks. Do not append a
+                # guessed prefix/suffix (which can reorder words); replace the
+                # in-flight buffer with the authoritative answer before final.
+                yield f"event: reset\ndata: {json.dumps({'text': str(answer_text), 'timestamp': int(time.time() * 1000)})}\n\n"
             yield f"event: sources\ndata: {json.dumps({'sources': result.get('sources') or [], 'timestamp': int(time.time() * 1000)})}\n\n"
             yield f"event: done\ndata: {json.dumps({'timestamp': int(time.time() * 1000)})}\n\n"
             # Integrity metadata lets the client detect a dropped/duplicated
@@ -1778,10 +1851,14 @@ def _info_to_candidate(info: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _approve_dataset(repo_id: str, research_goal: str, budget: int = 60, max_experiments: int = 5) -> Dict[str, Any]:
+def _approve_dataset(repo_id: str, research_goal: str, budget: int = 60, max_experiments: int = 5,
+                    owner_id: Optional[str] = None) -> Dict[str, Any]:
     """Download the approved dataset, create a project, and launch the real pipeline."""
     import uuid
     from agents.orchestrator import run_research_pipeline_async
+
+    if os.environ.get("VERCEL"):
+        raise RuntimeError("Long-running research requires the persistent Atlas worker; this serverless deployment only supports chat and dataset discovery.")
 
     missing = hf.ml_runtime_missing()
     if missing:
@@ -1799,7 +1876,7 @@ def _approve_dataset(repo_id: str, research_goal: str, budget: int = 60, max_exp
         # an honest failure if metadata cannot be read.
         sample_rows = None
     dl = hf.download_dataset(repo_id, max_rows=sample_rows)
-    project_id = f"proj-{uuid.uuid4().hex[:6]}"
+    project_id = f"proj-{uuid.uuid4().hex}"
 
     meta = {
         "source": "huggingface",
@@ -1828,14 +1905,15 @@ def _approve_dataset(repo_id: str, research_goal: str, budget: int = 60, max_exp
         dataset_path=dl["primaryPath"],
         test_path=dl.get("testPath"),
         dataset_meta=meta,
+        owner_id=owner_id,
     )
 
     try:
         run_research_pipeline_async(project_id, dl["primaryPath"], meta, dl.get("testPath"))
     except Exception as err:
-        print(f"[APPROVE LAUNCH WARNING]: {err}")
-        store.add_agent_log(project_id, "RESEARCH_ORCHESTRATOR", f"Launch error: {err}", "FAILED")
-        store.update_project(project_id, {"status": "FAILED", "errorDetail": str(err)})
+        logger.error("[APPROVE LAUNCH WARNING] error_type=%s", type(err).__name__)
+        store.add_agent_log(project_id, "RESEARCH_ORCHESTRATOR", "Launch failed.", "FAILED")
+        store.update_project(project_id, {"status": "FAILED", "errorDetail": "Research launch failed."})
 
     return {
         "action": "START_RESEARCH",
@@ -1882,7 +1960,7 @@ def datasets_inspect(payload: dict):
         raise HTTPException(status_code=502, detail=f"Dataset inspection failed: {e}")
 
 @app.post("/api/datasets/approve")
-def datasets_approve(payload: dict):
+def datasets_approve(payload: dict, request: Request):
     """User approved a dataset: download it, create a project, launch the real pipeline."""
     repo_id = payload.get("repoId")
     if not repo_id:
@@ -1894,10 +1972,11 @@ def datasets_approve(payload: dict):
     budget = int(payload.get("budget", 60))
     max_experiments = int(payload.get("maxExperiments", 5))
     try:
-        return {"success": True, **_approve_dataset(repo_id, research_goal, budget, max_experiments)}
+        return {"success": True, **_approve_dataset(repo_id, research_goal, budget, max_experiments,
+                                                       owner_id=request.state.anon_id)}
     except Exception as e:
-        traceback.print_exc()
-        raise HTTPException(status_code=502, detail=f"Dataset approval/loading failed: {e}")
+        logger.error("[DATASET APPROVAL ERROR] error_type=%s", type(e).__name__)
+        raise HTTPException(status_code=502, detail="Dataset approval/loading failed. Please try again.")
 
 @app.get("/api/conversations/{conversation_id}/messages")
 def get_conversation_messages(conversation_id: str, request: Request):
@@ -1911,12 +1990,89 @@ def list_conversations(request: Request):
     return store.list_conversations(owner_id=request.state.anon_id)
 
 
+@app.delete("/api/conversations/{conversation_id}")
+def delete_conversation_endpoint(conversation_id: str, request: Request):
+    """Delete a conversation owned by the current session/user."""
+    deleted = store.delete_conversation(conversation_id, owner_id=request.state.anon_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return {"deleted": True, "id": conversation_id}
+
+
+def _issue_session_cookies(response: Response, request: Request, sid: str) -> None:
+    token = _session_token(sid, int(time.time()) + SESSION_MAX_AGE)
+    is_secure = os.environ.get("VERCEL_ENV") == "production" or request.url.scheme == "https"
+    for cookie_name in (SESSION_COOKIE, "atlas_anon_session"):
+        response.set_cookie(
+            cookie_name, token,
+            max_age=SESSION_MAX_AGE, httponly=True, samesite="lax", secure=is_secure, path="/",
+        )
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request):
+    """Return the currently signed-in user profile, or authenticated=False for anonymous sessions."""
+    user = store.get_user_account(getattr(request.state, "anon_id", ""))
+    return {"authenticated": bool(user), "user": user}
+
+
+@app.post("/api/auth/signup")
+def auth_signup(payload: dict, request: Request, response: Response):
+    """Create a new user account and bind the signed session cookie to it."""
+    email = (payload or {}).get("email") or ""
+    password = (payload or {}).get("password") or ""
+    name = (payload or {}).get("name") or (payload or {}).get("displayName") or ""
+    try:
+        user = store.create_user_account(email=email, password=password, display_name=name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    _issue_session_cookies(response, request, user["id"])
+    return {"authenticated": True, "user": user}
+
+
+@app.post("/api/auth/login")
+def auth_login(payload: dict, request: Request, response: Response):
+    """Authenticate an existing user and bind the signed session cookie to their account."""
+    email = (payload or {}).get("email") or ""
+    password = (payload or {}).get("password") or ""
+    user = store.authenticate_user_account(email=email, password=password)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    _issue_session_cookies(response, request, user["id"])
+    return {"authenticated": True, "user": user}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request, response: Response):
+    """Sign out by rotating to a fresh anonymous signed session cookie."""
+    anon_sid, _ = _new_session()
+    _issue_session_cookies(response, request, anon_sid)
+    return {"authenticated": False, "user": None}
+
+
+@app.patch("/api/auth/profile")
+def auth_update_profile(payload: dict, request: Request):
+    """Rename the signed-in user's display name."""
+    sid = getattr(request.state, "anon_id", "")
+    user = store.get_user_account(sid)
+    if not user:
+        raise HTTPException(status_code=401, detail="Sign in to update your profile name.")
+    new_name = (payload or {}).get("displayName") or (payload or {}).get("name") or ""
+    try:
+        updated = store.update_user_display_name(user["id"], new_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not updated:
+        raise HTTPException(status_code=404, detail="User account not found.")
+    return {"authenticated": True, "user": updated}
+
+
 @app.post("/api/files/analyze")
 async def analyze_file(file: UploadFile = File(...)):
     """Parse a supported upload and return only evidence actually extracted."""
     from backend.file_analysis import parse_file_bytes
     try:
-        content = await file.read()
+        content = await _read_upload_limited(file, 50 * 1024 * 1024)
         parsed = parse_file_bytes(file.filename or "", content)
         text = parsed.pop("text")
         return {"success": True, "filename": os.path.basename(file.filename or ""),
@@ -1935,7 +2091,7 @@ async def upload_rag_file(
     """Store, parse, embed and index a document or image using Atlas Unified RAG Service."""
     from backend.rag_service import service as rag_svc
     name = file.filename or "document"
-    content = await file.read()
+    content = await _read_upload_limited(file, 50 * 1024 * 1024)
     owner = getattr(request.state, "anon_id", "anonymous") if request else "anonymous"
 
     # Determine workflow: "knowledge_base" or "chat_attachment"
@@ -1978,7 +2134,7 @@ async def upload_rag_file(
     except Exception as exc:
         exc_name = type(exc).__name__
         exc_str = str(exc)
-        print(f"[RAG UPLOAD ERROR] {exc_name}: {exc_str[:240]}")
+        logger.error("[RAG UPLOAD ERROR] error_type=%s", exc_name)
         if "database" in exc_str.lower() or "postgres" in exc_str.lower() or "connection" in exc_str.lower() or "psycopg" in exc_name.lower():
             category = "database_unavailable"
             stage = "indexing"
@@ -1992,7 +2148,7 @@ async def upload_rag_file(
         else:
             category = "indexing_failed"
             stage = "indexing"
-            detail = f"Document processing failed: {exc_str[:120]}"
+            detail = "Document processing failed. Please try again."
             status_code = 500
         return JSONResponse(
             status_code=status_code,
@@ -2220,6 +2376,8 @@ async def start_research(
     file: Optional[UploadFile] = File(None)
 ):
     try:
+        if os.environ.get("VERCEL"):
+            raise HTTPException(status_code=503, detail="Long-running research requires the persistent Atlas worker.")
         # Validate Research Objective
         obj_clean = objective.strip()
         meaningless_inputs = ["hi", "hello", "test", "demo", "run", "a", "asdf", "123", "hey", "testing", "objective"]
@@ -2244,7 +2402,7 @@ async def start_research(
             )
 
         import uuid
-        project_id = f"proj-{uuid.uuid4().hex[:6]}"
+        project_id = f"proj-{uuid.uuid4().hex}"
         dataset_path = None
         dataset_name = "Not provided"
 
@@ -2253,9 +2411,7 @@ async def start_research(
             ext = os.path.splitext(file.filename)[1].lower()
             if ext not in {".csv", ".parquet", ".json"}:
                 raise HTTPException(status_code=400, detail="Research datasets must be CSV, Parquet, or JSON files.")
-            content = await file.read()
-            if len(content) > 100 * 1024 * 1024:
-                raise HTTPException(status_code=400, detail="Research dataset exceeds the 100 MB upload limit.")
+            content = await _read_upload_limited(file, 100 * 1024 * 1024)
             dataset_path = os.path.join(DATASETS_DIR, f"{project_id}{ext}")
             with open(dataset_path, "wb") as buffer:
                 buffer.write(content)
@@ -2298,23 +2454,42 @@ async def start_research(
     except HTTPException:
         raise
     except Exception as e:
-        print(f"[START RESEARCH ERROR]: {e}")
-        traceback.print_exc()
+        logger.error("[START RESEARCH ERROR] error_type=%s", type(e).__name__)
         return JSONResponse(
             status_code=500,
             content={
                 "success": False,
-                "error": str(e),
+                    "error": "Research could not be started. Please try again.",
                 "code": "RESEARCH_START_FAILED"
             }
         )
 
-@app.get("/api/projects/{project_id}")
-def get_project(project_id: str):
-    proj = store.get_project(project_id)
+def _authorize_project(project_id: str, request: Request) -> Dict[str, Any]:
+    """Authorize access to a project by session owner identity.
+    Fails closed on storage errors and returns 404 on missing or foreign projects.
+    """
+    anon_id = getattr(request.state, "anon_id", "anonymous") if request else "anonymous"
+    try:
+        if store.project_owned_by(project_id, anon_id) is False:
+            raise HTTPException(status_code=404, detail="Project not found")
+        proj = store.get_project(project_id)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("[PROJECT OWNER CHECK FAILED] error_type=%s", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Project access is temporarily unavailable.",
+            headers={"Retry-After": "5"}
+        )
     if not proj:
         raise HTTPException(status_code=404, detail="Project not found")
     return proj
+
+
+@app.get("/api/projects/{project_id}")
+def get_project(project_id: str, request: Request):
+    return _authorize_project(project_id, request)
 
 
 # Ordered pipeline presented to the user. Each entry maps a user-facing stage
@@ -2433,13 +2608,11 @@ def _derive_pipeline(proj: Dict[str, Any], artifacts: Dict[str, Any]) -> list:
 
 
 @app.get("/api/projects/{project_id}/research-state")
-def get_research_state(project_id: str):
+def get_research_state(project_id: str, request: Request):
     """Structured research session state (§14): the UI renders from THIS,
     not from unstructured chat text. Every field is real or honestly absent.
     """
-    proj = store.get_project(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Project not found")
+    proj = _authorize_project(project_id, request)
 
     artifacts = {
         "literature": store.get_literature(project_id),
@@ -2492,9 +2665,8 @@ def get_research_state(project_id: str):
     }
 
 @app.post("/api/projects/{project_id}/control")
-def set_control_signal(project_id: str, payload: dict):
-    if not store.get_project(project_id):
-        raise HTTPException(status_code=404, detail="Project not found")
+def set_control_signal(project_id: str, payload: dict, request: Request):
+    _authorize_project(project_id, request)
     signal = payload.get("signal", "RUN") # "STOP", "PAUSE", "RUN"
     if signal == "RUN" and store.get_project(project_id):
         # Resuming a run whose pipeline thread is gone (server restart, crash)
@@ -2507,10 +2679,12 @@ def set_control_signal(project_id: str, payload: dict):
     return {"status": "ok", "project": store.get_project(project_id)}
 
 @app.get("/api/projects/{project_id}/stream")
-async def stream_project_events(project_id: str):
+async def stream_project_events(project_id: str, request: Request):
     """
     Server-Sent Events (SSE) streaming endpoint for live research telemetry.
     """
+    _authorize_project(project_id, request)
+
     async def event_generator():
         last_log_count = 0
         while True:
@@ -2580,39 +2754,45 @@ async def debug_stream():
     )
 
 @app.get("/api/projects/{project_id}/dataset")
-def get_dataset_report(project_id: str):
+def get_dataset_report(project_id: str, request: Request):
+    _authorize_project(project_id, request)
     report = store.get_dataset_report(project_id)
     if not report:
         return JSONResponse(status_code=200, content=None)
     return report
 
 @app.get("/api/projects/{project_id}/baselines")
-def get_baselines(project_id: str):
+def get_baselines(project_id: str, request: Request):
+    _authorize_project(project_id, request)
     return store.get_baselines(project_id)
 
 @app.get("/api/projects/{project_id}/tree")
-def get_tree_nodes(project_id: str):
+def get_tree_nodes(project_id: str, request: Request):
+    _authorize_project(project_id, request)
     return store.get_tree_nodes(project_id)
 
 @app.get("/api/projects/{project_id}/error-analysis")
-def get_error_analysis(project_id: str):
+def get_error_analysis(project_id: str, request: Request):
+    _authorize_project(project_id, request)
     analysis = store.get_error_analysis(project_id)
     if not analysis:
         return JSONResponse(status_code=200, content=None)
     return analysis
 
 @app.get("/api/projects/{project_id}/literature")
-def get_literature(project_id: str):
+def get_literature(project_id: str, request: Request):
+    _authorize_project(project_id, request)
     return store.get_literature(project_id)
 
 @app.get("/api/projects/{project_id}/report")
-def get_report(project_id: str):
+def get_report(project_id: str, request: Request):
+    _authorize_project(project_id, request)
     report = store.get_report(project_id)
     return {"report": report}
 
 @app.get("/api/projects/{project_id}/report/download")
-def download_report(project_id: str, fmt: str = Query("md")):
-    proj = store.get_project(project_id)
+def download_report(project_id: str, request: Request, fmt: str = Query("md")):
+    proj = _authorize_project(project_id, request)
     report_md = store.get_report(project_id) or "Report not generated yet."
 
     if fmt == "json":

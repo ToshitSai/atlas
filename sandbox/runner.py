@@ -79,6 +79,10 @@ def execute_sandboxed_experiment(script_code: str, dataset_path: str, timeout_se
     docker_ready = is_docker_available()
     sandbox_mode = "Docker Container (Isolated)" if docker_ready else "Process Sandbox (Subprocess isolation)"
     extra_env = extra_env or {}
+    # A child process under the API user's account is not a security boundary.
+    # Do not execute model-generated code unless Docker isolation is available.
+    if not docker_ready:
+        raise RuntimeError("Secure experiment execution requires Docker. Install and start Docker, then retry.")
 
     with tempfile.TemporaryDirectory() as temp_dir:
         script_file = os.path.join(temp_dir, "experiment.py")

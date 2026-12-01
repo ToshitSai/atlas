@@ -150,7 +150,7 @@ def test_general_knowledge_does_not_match():
 # 2. Verified answering pipeline (stubbed sources)
 # ---------------------------------------------------------------------------
 
-def test_champion_answered_directly_with_source(wiki):
+def test_champion_is_not_verified_from_static_encyclopedia_alone(wiki):
     wiki({"Nova League 2026": (
         "The 2026 Nova League season was the fourth edition of the tournament. "
         "Delta Lions defeated Alpha Kings by 20 runs in the final to secure "
@@ -158,29 +158,25 @@ def test_champion_answered_directly_with_source(wiki):
     )})
     req = extract_current_fact_request("Who won 2026 Nova League?")
     res = answer_current_fact(req, search_fn=_no_search)
-    assert res["status"] == "ok"
-    assert res["verified"] is True
-    assert "Delta Lions" in res["answer"]
-    assert res["sources"] and "Nova League 2026" in res["sources"][0]["title"]
+    assert res["status"] == "unavailable"
+    assert res["verified"] is False
+    assert res["sources"] == []
     text = format_current_fact(res)
     assert text.startswith(res["answer"])          # direct answer FIRST (§9)
-    assert "Source:" in text and "wikipedia.org" in text
 
 
-def test_runner_up_derived_from_final_result(wiki):
+def test_runner_up_is_not_verified_from_static_encyclopedia_alone(wiki):
     wiki({"Nova League 2026": (
         "In the final, Delta Lions defeated Alpha Kings by 5 wickets to win "
         "the 2026 title."
     )})
     req = extract_current_fact_request("Who was runner-up in Nova League 2026?")
     res = answer_current_fact(req, search_fn=_no_search)
-    assert res["status"] == "ok"
-    assert "Alpha Kings" in res["answer"]
-    assert "runners-up" in res["answer"]
-    assert "Delta Lions" in res["answer"]
+    assert res["status"] == "unavailable"
+    assert res["sources"] == []
 
 
-def test_pronoun_resolved_to_named_entity(wiki):
+def test_latest_champion_is_not_inferred_from_static_encyclopedia_alone(wiki):
     wiki({"2026 Kestrels League": (
         "Kestrels United were the defending champions, having won the 2025 "
         "edition. They defended their title by defeating Merlins FC by 96 runs "
@@ -189,9 +185,8 @@ def test_pronoun_resolved_to_named_entity(wiki):
     req = extract_current_fact_request("Who won the latest Kestrels League?")
     req.entity = "Kestrels League"                 # normalise parsed entity
     res = answer_current_fact(req, search_fn=_no_search)
-    assert res["status"] == "ok"
-    assert "Kestrels United" in res["answer"]      # not "They ..."
-    assert "Merlins" in res["answer"]
+    assert res["status"] == "unavailable"
+    assert res["sources"] == []
 
 
 def test_wrong_year_edition_never_answers(wiki):
@@ -229,7 +224,7 @@ def test_future_event_is_never_answered(wiki):
     assert monkey_calls == []                      # no search even attempted
 
 
-def test_holder_answered_from_role_sentence(wiki):
+def test_current_holder_is_not_verified_from_static_encyclopedia_alone(wiki):
     wiki({"Zephyr Systems": (
         "Zephyr Systems is a software company founded in 1998. Dana Whitfield "
         "became CEO in 2019 after leading the platform group. In 2010 a "
@@ -237,8 +232,8 @@ def test_holder_answered_from_role_sentence(wiki):
     )})
     req = extract_current_fact_request("Who is the current CEO of Zephyr Systems?")
     res = answer_current_fact(req, search_fn=_no_search)
-    assert res["status"] == "ok"
-    assert "Dana Whitfield" in res["answer"]
+    assert res["status"] == "unavailable"
+    assert res["sources"] == []
 
 
 def test_holder_not_answered_from_anecdote(wiki):
@@ -310,17 +305,9 @@ def test_unknown_search_provider_is_an_honest_unavailable_result(monkeypatch):
     assert web_search.search_web("current Nova League result") == []
 
 
-def test_search_titles_drop_wrong_year_and_future_editions(monkeypatch):
-    def fake_json(url):
-        return {"query": {"search": [
-            {"title": "2025 Kestrels League"},   # wrong edition -> dropped
-            {"title": "2027 Kestrels League"},   # future edition -> dropped
-            {"title": "Kestrels League"},        # generic page -> kept
-        ]}}
-
-    monkeypatch.setattr(ci, "_http_json", fake_json)
-    titles = ci._ranked_search_titles("Kestrels League 2026", 2026)
-    assert titles == ["Kestrels League"]
+def test_current_facts_never_fall_back_to_wikipedia(monkeypatch):
+    monkeypatch.setattr(ci, "_http_json", lambda _url: pytest.fail("Wikipedia must not be queried"))
+    assert ci._ranked_search_titles("Kestrels League 2026", 2026) == []
 
 
 # ---------------------------------------------------------------------------

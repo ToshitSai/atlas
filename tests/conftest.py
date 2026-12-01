@@ -8,6 +8,14 @@ Three guarantees for every test:
 """
 import os
 
+# Starlette/AnyIO TestClient can stall on Windows when the Proactor loop tries
+# to create its self-pipe inside the worker portal. Use the supported selector
+# loop for deterministic in-process HTTP tests; this does not affect production
+# server event-loop configuration.
+if os.name == "nt":
+    import asyncio
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
 # Must be set BEFORE database.store is imported: forces the store singleton to
 # the JSON-file path even when a developer's .env sets DATABASE_URL.
 os.environ.setdefault("STORE_DB_DISABLED", "1")

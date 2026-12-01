@@ -71,10 +71,15 @@ class ResearchStore:
         self._load()
 
     def _make_repo(self):
+        is_deployed = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
         if DB_DISABLED:
+            if is_deployed:
+                raise RuntimeError("File-backed storage is disabled in deployed environments.")
             return None
         url = (os.environ.get("DATABASE_URL") or "").strip()
         if not url:
+            if is_deployed:
+                raise RuntimeError("DATABASE_URL is required in deployed environments.")
             return None
         try:
             from database.repository import Repository
@@ -86,7 +91,9 @@ class ResearchStore:
             code = getattr(e, "sqlstate", None) or getattr(e, "pgcode", None) or "n/a"
             reason = str(e).splitlines()[0][:240]
             self._init_db_error = f"{type(e).__name__}: {reason}"
-            print(f"[STORE DB INIT WARNING] type={type(e).__name__} code={code} reason={reason}")
+            print(f"[STORE DB INIT ERROR] type={type(e).__name__} code={code}")
+            if is_deployed:
+                raise RuntimeError("Configured database is unavailable; refusing unsafe local fallback.") from None
             return None
 
     # --------------------------------------------------------------- loading
@@ -95,7 +102,7 @@ class ResearchStore:
             try:
                 self.repo.reconcile_stale_runs()
             except Exception as e:
-                print(f"[STORE DB RECONCILE WARNING]: {e}")
+                print(f"[STORE DB RECONCILE WARNING] error_type={type(e).__name__}")
                 self._db_healthy = False
         self._load_file()
 
@@ -158,7 +165,7 @@ class ResearchStore:
                         pass
                     raise
             except Exception as e:
-                print(f"[STORE SAVE WARNING]: {e}")
+                print(f"[STORE SAVE WARNING] error_type={type(e).__name__}")
 
     # -------------------------------------------------------------- settings
     def get_settings(self) -> Dict[str, Any]:
@@ -166,7 +173,7 @@ class ResearchStore:
             try:
                 return self.repo.get_all_settings()
             except Exception as e:
-                print(f"[STORE DB WARNING]: {e}")
+                print(f"[STORE DB WARNING] error_type={type(e).__name__}")
                 self._db_healthy = False
         return self.data.get("settings", {})
 
@@ -177,7 +184,7 @@ class ResearchStore:
                 try:
                     self.repo.set_settings(settings)
                 except Exception as e:
-                    print(f"[STORE DB WARNING]: {e}")
+                    print(f"[STORE DB WARNING] error_type={type(e).__name__}")
                     self._db_healthy = False
             self.save()
 
@@ -248,8 +255,10 @@ class ResearchStore:
                     return project
                 return None
             except Exception as e:
-                print(f"[STORE DB WARNING]: {e}")
+                print(f"[STORE DB WARNING] operation=get_project error_type={type(e).__name__}")
                 self._db_healthy = False
+                if os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+                    raise RuntimeError("Project storage is unavailable.") from None
         return self.data.get("projects", {}).get(project_id)
 
     def list_projects(self, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -261,14 +270,19 @@ class ResearchStore:
                     self.data["projects"] = {p["id"]: p for p in projects}
                 return projects
             except Exception as e:
-                print(f"[STORE DB WARNING]: {e}")
+                print(f"[STORE DB WARNING] error_type={type(e).__name__}")
                 self._db_healthy = False
         projects = list(self.data.get("projects", {}).values())
         return [project for project in projects if not owner_id or project.get("ownerId") == owner_id]
 
     def project_owned_by(self, project_id: str, owner_id: str) -> bool:
         if self.repo is not None and self._db_healthy:
-            return self.repo.project_owned_by(project_id, owner_id)
+            try:
+                return self.repo.project_owned_by(project_id, owner_id)
+            except Exception:
+                self._db_healthy = False
+                if os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+                    raise RuntimeError("Project storage is unavailable.") from None
         project = self.data.get("projects", {}).get(project_id)
         return bool(project and project.get("ownerId") == owner_id)
 
@@ -399,7 +413,7 @@ class ResearchStore:
             try:
                 return self.repo.get_dataset_report(project_id)
             except Exception as e:
-                print(f"[STORE DB WARNING]: {e}")
+                print(f"[STORE DB WARNING] error_type={type(e).__name__}")
                 self._db_healthy = False
         return self.data.get("datasets", {}).get(project_id)
 
@@ -415,7 +429,7 @@ class ResearchStore:
             try:
                 return self.repo.get_baselines(project_id)
             except Exception as e:
-                print(f"[STORE DB WARNING]: {e}")
+                print(f"[STORE DB WARNING] error_type={type(e).__name__}")
                 self._db_healthy = False
         return self.data.get("baselines", {}).get(project_id, [])
 
@@ -431,7 +445,7 @@ class ResearchStore:
             try:
                 return self.repo.get_tree_nodes(project_id)
             except Exception as e:
-                print(f"[STORE DB WARNING]: {e}")
+                print(f"[STORE DB WARNING] error_type={type(e).__name__}")
                 self._db_healthy = False
         return self.data.get("tree_nodes", {}).get(project_id, [])
 
@@ -447,7 +461,7 @@ class ResearchStore:
             try:
                 return self.repo.get_error_analysis(project_id)
             except Exception as e:
-                print(f"[STORE DB WARNING]: {e}")
+                print(f"[STORE DB WARNING] error_type={type(e).__name__}")
                 self._db_healthy = False
         return self.data.get("error_analyses", {}).get(project_id)
 
@@ -463,7 +477,7 @@ class ResearchStore:
             try:
                 return self.repo.get_literature(project_id)
             except Exception as e:
-                print(f"[STORE DB WARNING]: {e}")
+                print(f"[STORE DB WARNING] error_type={type(e).__name__}")
                 self._db_healthy = False
         return self.data.get("literature", {}).get(project_id, [])
 
@@ -484,7 +498,7 @@ class ResearchStore:
                     return report
                 return None
             except Exception as e:
-                print(f"[STORE DB WARNING]: {e}")
+                print(f"[STORE DB WARNING] error_type={type(e).__name__}")
                 self._db_healthy = False
         return self.data.get("reports", {}).get(project_id)
 
@@ -498,7 +512,7 @@ class ResearchStore:
                     self.data.setdefault("sessions", {})[sid] = session
                 return session
             except Exception as e:
-                print(f"[STORE DB WARNING]: {e}")
+                print(f"[STORE DB WARNING] error_type={type(e).__name__}")
                 self._db_healthy = False
         with self.lock:
             sessions = self.data.setdefault("sessions", {})
@@ -630,7 +644,7 @@ class ResearchStore:
                     cached["messages"] = messages
                 return messages
             except Exception as e:
-                print(f"[STORE DB WARNING]: {e}")
+                print(f"[STORE DB WARNING] error_type={type(e).__name__}")
                 self._db_healthy = False
         sess = self.get_session(sid)
         return sess.get("messages", [])
@@ -654,7 +668,7 @@ class ResearchStore:
                     result.append({**conversation, "title": stored_title})
                 return result
             except Exception as e:
-                print(f"[STORE DB WARNING]: {e}")
+                print(f"[STORE DB WARNING] error_type={type(e).__name__}")
                 self._db_healthy = False
 
         with self.lock:
@@ -667,7 +681,7 @@ class ResearchStore:
                 if not messages:
                     continue
                 summaries.append({
-                    "id": sid,
+                    "id": sid[len(prefix):] if prefix and sid.startswith(prefix) else sid,
                     "title": self._conversation_title_from_messages(messages),
                     "status": session.get("status"),
                     "createdAt": messages[0].get("timestamp"),
@@ -713,7 +727,7 @@ class ResearchStore:
                 try:
                     return self.repo.reconcile_stale_runs()
                 except Exception as e:
-                    print(f"[STORE DB WARNING]: {e}")
+                    print(f"[STORE DB WARNING] error_type={type(e).__name__}")
                     self._db_healthy = False
             # File-backend reconciliation (legacy in-memory path).
             import datetime
@@ -745,8 +759,10 @@ class ResearchStore:
         try:
             db_fn()
         except Exception as e:
-            print(f"[STORE DB WARNING]: {e}")
+            print(f"[STORE DB WARNING] operation=write error_type={type(e).__name__}")
             self._db_healthy = False
+            if os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+                return
             try:
                 file_fallback()
             except Exception as fe:
@@ -825,5 +841,157 @@ class ResearchStore:
             "error": err,
             "warning": "PostgreSQL is unavailable. Data will NOT persist across serverless instances." if is_serverless else "PostgreSQL is unavailable. Using local SQLite."
         }
+
+    # -----------------------------------------------------------------------
+    # Conversation deletion & User Account Management (Sign Up / Sign In / Rename)
+    # -----------------------------------------------------------------------
+    def delete_conversation(self, conversation_id: str, owner_id: str) -> bool:
+        """Delete a conversation strictly owned by `owner_id`."""
+        if not conversation_id or not owner_id:
+            return False
+        full_sid = f"{owner_id}:{conversation_id}"
+        deleted = False
+        if self.repo is not None and self._db_healthy:
+            try:
+                if self.repo.conversation_owned_by(full_sid, owner_id) or self.repo.conversation_owned_by(conversation_id, owner_id):
+                    with self.repo.db.connection() as conn:
+                        conn.execute("DELETE FROM messages WHERE conversation_id IN (%s, %s)", (full_sid, conversation_id))
+                        conn.execute("DELETE FROM conversations WHERE id IN (%s, %s)", (full_sid, conversation_id))
+                        conn.commit()
+                    deleted = True
+            except Exception as e:
+                print(f"[STORE DB WARNING] delete_conversation error_type={type(e).__name__}")
+                self._db_healthy = False
+        with self.lock:
+            sessions = self.data.get("sessions", {})
+            if full_sid in sessions:
+                sessions.pop(full_sid, None)
+                self.save()
+                deleted = True
+        return deleted
+
+    @staticmethod
+    def _hash_password(password: str, salt_hex: Optional[str] = None) -> str:
+        import hashlib
+        salt = bytes.fromhex(salt_hex) if salt_hex else os.urandom(16)
+        derived = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
+        return f"scrypt${salt.hex()}${derived.hex()}"
+
+    @classmethod
+    def _verify_password(cls, password: str, stored_hash: str) -> bool:
+        import hmac as _hmac
+        parts = str(stored_hash or "").split("$")
+        if len(parts) != 3 or parts[0] != "scrypt":
+            return False
+        expected = cls._hash_password(password, salt_hex=parts[1])
+        return _hmac.compare_digest(expected, stored_hash)
+
+    @staticmethod
+    def _public_user(record: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "id": record["id"],
+            "email": record["email"],
+            "displayName": record.get("displayName") or record["email"].split("@")[0],
+            "createdAt": record.get("createdAt"),
+        }
+
+    def _kv_load_users(self) -> Dict[str, Dict[str, Any]]:
+        if self.repo is not None and self._db_healthy:
+            try:
+                with self.repo.db.connection() as conn:
+                    cur = conn.execute("SELECT value FROM kv_store WHERE key = %s", ("atlas_auth_users",))
+                    row = cur.fetchone()
+                    if row:
+                        val = row[0] if isinstance(row, (list, tuple)) else row.get("value")
+                        data = json.loads(val) if isinstance(val, str) else val
+                        if isinstance(data, dict):
+                            return data
+            except Exception:
+                pass
+        return dict(self.data.get("users") or {})
+
+    def _kv_save_users(self, users: Dict[str, Dict[str, Any]]) -> None:
+        self.data["users"] = users
+        self.save()
+        if self.repo is not None and self._db_healthy:
+            try:
+                payload = json.dumps(users)
+                with self.repo.db.connection() as conn:
+                    conn.execute(
+                        "INSERT INTO kv_store (key, value) VALUES (%s, %s) "
+                        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                        ("atlas_auth_users", payload),
+                    )
+                    conn.commit()
+            except Exception:
+                pass
+
+    def create_user_account(self, email: str, password: str, display_name: str = "") -> Dict[str, Any]:
+        norm_email = str(email or "").strip().lower()
+        if not norm_email or "@" not in norm_email or len(norm_email) > 254:
+            raise ValueError("Please enter a valid email address.")
+        if not password or len(password) < 6:
+            raise ValueError("Password must be at least 6 characters.")
+        clean_name = " ".join(str(display_name or "").split())[:80] or norm_email.split("@")[0]
+        with self.lock:
+            users = self._kv_load_users()
+            for u in users.values():
+                if str(u.get("email") or "").lower() == norm_email:
+                    raise ValueError("An account with this email already exists.")
+            import uuid as _uuid
+            import datetime as _dt
+            uid = f"usr-{_uuid.uuid4().hex[:16]}"
+            record = {
+                "id": uid,
+                "email": norm_email,
+                "displayName": clean_name,
+                "passwordHash": self._hash_password(password),
+                "createdAt": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+            }
+            users[uid] = record
+            self._kv_save_users(users)
+            if self.repo is not None and self._db_healthy:
+                try:
+                    self.repo.get_or_create_user(uid, name=clean_name, email=norm_email)
+                except Exception:
+                    pass
+            return self._public_user(record)
+
+    def authenticate_user_account(self, email: str, password: str) -> Optional[Dict[str, Any]]:
+        norm_email = str(email or "").strip().lower()
+        if not norm_email or not password:
+            return None
+        with self.lock:
+            users = self._kv_load_users()
+            for record in users.values():
+                if str(record.get("email") or "").lower() == norm_email:
+                    if self._verify_password(password, record.get("passwordHash", "")):
+                        return self._public_user(record)
+                    return None
+        return None
+
+    def get_user_account(self, user_id: str) -> Optional[Dict[str, Any]]:
+        if not user_id or not str(user_id).startswith("usr-"):
+            return None
+        with self.lock:
+            users = self._kv_load_users()
+            record = users.get(user_id)
+            return self._public_user(record) if record else None
+
+    def update_user_display_name(self, user_id: str, new_name: str) -> Optional[Dict[str, Any]]:
+        clean_name = " ".join(str(new_name or "").split())
+        if not clean_name:
+            raise ValueError("Display name cannot be empty.")
+        if len(clean_name) > 80:
+            raise ValueError("Display name must be 80 characters or fewer.")
+        with self.lock:
+            users = self._kv_load_users()
+            record = users.get(user_id)
+            if not record:
+                return None
+            record["displayName"] = clean_name
+            users[user_id] = record
+            self._kv_save_users(users)
+            return self._public_user(record)
 
 store = ResearchStore()

@@ -1,76 +1,118 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 
 /**
- * Functional History View displaying actual available records with clean typography.
+ * Theme-aware History View displaying saved conversations with search, active state, and delete.
  */
 export default function HistoryView({
   historyItems = [],
+  activeConversationId = null,
   onSelectHistoryItem,
+  onDeleteHistoryItem,
 }) {
+  const [query, setQuery] = useState('');
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return historyItems;
+    return historyItems.filter((item) => {
+      const title = String(item.title || item.question || '').toLowerCase();
+      const summary = String(item.summary || '').toLowerCase();
+      return title.includes(q) || summary.includes(q);
+    });
+  }, [historyItems, query]);
+
   return (
-    <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 max-w-4xl mx-auto w-full select-none font-sans min-w-0 pb-32 animate-panel-entrance">
-      <div className="border-b border-[#303030] pb-3 flex items-center justify-between font-sans">
+    <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 max-w-4xl mx-auto w-full select-none font-sans min-w-0 pb-32 animate-panel-entrance text-[var(--text-body)]">
+      <div className="border-b border-[var(--border-subtle)] pb-3 flex items-center justify-between font-sans">
         <div>
-          <h2 className="text-base font-semibold text-[#E8E5DF] font-sans flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-[#F15A3A]" />
-            Session History
+          <h2 className="text-base font-semibold text-[var(--text-main)] font-sans flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-[var(--accent-amber)]" />
+            Conversation History
           </h2>
-          <p className="text-xs text-[#8A8884] mt-0.5 font-sans">
-            Recorded queries and research sessions in this environment
+          <p className="text-xs text-[var(--text-secondary)] mt-0.5 font-sans">
+            Your saved chats and research sessions
           </p>
         </div>
-        <span className="text-xs font-medium text-[#8A8884] px-2.5 py-1 bg-[#1B1B1B] border border-[#303030] rounded-full font-sans">
+        <span className="text-xs font-medium text-[var(--text-secondary)] px-2.5 py-1 bg-[var(--surface-alt)] border border-[var(--border-subtle)] rounded-full font-sans">
           Total: {historyItems.length}
         </span>
       </div>
 
-      {/* Disclose storage limitation */}
-      <div className="bg-[#1B1B1B] border border-[#303030] rounded-xl p-3 text-xs text-[#8A8884] font-sans flex items-center gap-2">
-        <svg className="w-4 h-4 text-[#F15A3A] shrink-0" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="10" />
-          <line x1="12" y1="16" x2="12" y2="12" />
-          <line x1="12" y1="8" x2="12.01" y2="8" />
-        </svg>
-        <span className="font-sans">
-          Note: Session history is maintained within this browser session context.
-        </span>
-      </div>
+      {historyItems.length > 0 && (
+        <div>
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search conversations…"
+            aria-label="Search conversations"
+            className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] px-3.5 py-2 text-xs text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-amber)]"
+          />
+        </div>
+      )}
 
-      {historyItems.length === 0 ? (
-        <div className="bg-[#181818] border border-[#303030] rounded-xl p-8 text-center space-y-2 font-sans">
-          <p className="text-xs text-[#8A8884] font-sans">
-            No research history recorded yet.
+      {filtered.length === 0 ? (
+        <div className="bg-[var(--surface)] border border-[var(--border-subtle)] rounded-xl p-8 text-center space-y-2 font-sans">
+          <p className="text-xs text-[var(--text-secondary)] font-sans">
+            {historyItems.length === 0 ? 'No conversation history recorded yet.' : 'No matching conversations found.'}
           </p>
-          <p className="text-xs text-[#8A8884] font-sans">
+          <p className="text-xs text-[var(--text-muted)] font-sans">
             Your submitted questions and research sessions will appear here.
           </p>
         </div>
       ) : (
         <div className="space-y-2.5 font-sans">
-          {historyItems.map((item, idx) => (
-            <button
-              key={item.id || idx}
-              type="button"
-              onClick={() => onSelectHistoryItem && onSelectHistoryItem(item)}
-              className="w-full text-left bg-[#181818] hover:bg-[#1B1B1B] border border-[#303030] hover:border-[#353535] rounded-xl p-3.5 space-y-1 nav-item-transition cursor-pointer font-sans"
-            >
-              <div className="flex items-center justify-between text-xs font-sans">
-                <span className="font-semibold text-[#E8E5DF] truncate max-w-[80%] font-sans">
-                  {typeof (item.title || item.question) === 'string'
-                    ? (item.title || item.question)
-                    : (item.title?.main || 'Research Session')}
-                </span>
-                <span className="text-xs font-normal text-[#8A8884] font-sans">
-                  {typeof item.timestamp === 'string' ? item.timestamp : 'Recent'}
-                </span>
+          {filtered.map((item, idx) => {
+            const id = item.conversationId || item.id;
+            const isActive = activeConversationId && id === activeConversationId;
+            return (
+              <div
+                key={id || idx}
+                className={`group flex items-center gap-2 rounded-xl border p-3.5 nav-item-transition font-sans ${
+                  isActive
+                    ? 'bg-[var(--surface-hover)] border-[var(--accent-amber)]'
+                    : 'bg-[var(--surface)] hover:bg-[var(--surface-hover)] border-[var(--border-subtle)]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectHistoryItem?.(item)}
+                  className="flex-1 min-w-0 text-left space-y-1 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs font-sans">
+                    <span className="font-semibold text-[var(--text-main)] truncate">
+                      {typeof (item.title || item.question) === 'string'
+                        ? (item.title || item.question)
+                        : (item.title?.main || 'Research Session')}
+                    </span>
+                    <span className="text-[11px] font-normal text-[var(--text-muted)] shrink-0">
+                      {typeof item.timestamp === 'string' ? item.timestamp : 'Recent'}
+                    </span>
+                  </div>
+                  {item.summary && (
+                    <p className="text-xs text-[var(--text-secondary)] line-clamp-2 font-sans">
+                      {typeof item.summary === 'string' ? item.summary : JSON.stringify(item.summary)}
+                    </p>
+                  )}
+                </button>
+                {onDeleteHistoryItem && id && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteHistoryItem(id)}
+                    aria-label="Delete conversation"
+                    title="Delete conversation"
+                    className="opacity-70 group-hover:opacity-100 p-1.5 rounded-lg text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer shrink-0"
+                  >
+                    <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                      <polyline points="3 6 5 6 21 6" />
+                      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                      <path d="M10 11v6M14 11v6" />
+                    </svg>
+                  </button>
+                )}
               </div>
-              {item.summary && (
-                <p className="text-xs text-[#8A8884] line-clamp-2 font-sans">
-                  {typeof item.summary === 'string' ? item.summary : JSON.stringify(item.summary)}
-                </p>
-              )}
-            </button>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

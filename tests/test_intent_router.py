@@ -508,3 +508,34 @@ def test_bare_why_is_not_hijacked_by_stale_topic(isolate_store):
     sid = "ctx-stale"
     isolate_store.update_session(sid, {"last_topic": "fraud detection"})
     assert classify_intent("why is the sky blue", session_id=sid) == "EXPLANATION"
+
+
+def test_bare_ambiguous_term_disambiguates_instead_of_guessing(isolate_store):
+    res = handle_intent_message("apple", session_id="ctx-ambig-apple")
+    assert res["intent"] == "EXPLANATION"
+    resp = res["response"]
+    assert "What would you like to know about **Apple**?" in resp
+    assert "Apple Inc." in resp
+    assert "Apple (fruit)" in resp
+    assert "Or are you looking for something else?" in resp
+
+    res_merc = handle_intent_message("mercury", session_id="ctx-ambig-mercury")
+    assert "Mercury (planet)" in res_merc["response"]
+    assert "Mercury (element, Hg)" in res_merc["response"]
+
+    # Explicit questions still answer directly rather than returning the bare-term menu.
+    res_q = handle_intent_message("What is overfitting?", session_id="ctx-unambig-ml")
+    assert "What would you like to know about" not in res_q["response"]
+    assert "overfitting" in res_q["response"].lower()
+
+    # Arbitrary bare term not in the curated map also disambiguates rather than guessing.
+    res_any = handle_intent_message("crane", session_id="ctx-ambig-crane")
+    assert "What would you like to know about **Crane**?" in res_any["response"]
+    assert "Or are you looking for something else?" in res_any["response"]
+
+    # Follow-up selection after a disambiguation menu must NOT loop back into another menu.
+    sid_flow = "ctx-ambig-followup"
+    r1 = handle_intent_message("apple", session_id=sid_flow)
+    assert "What would you like to know about **Apple**?" in r1["response"]
+    r2 = handle_intent_message("iPhone", session_id=sid_flow)
+    assert "What would you like to know about **iPhone**?" not in r2["response"]

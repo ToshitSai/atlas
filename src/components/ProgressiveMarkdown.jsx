@@ -1,6 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import ChatMarkdown from './ChatMarkdown';
 
+function takeNaturalChunk(text) {
+  if (!text) return '';
+  // Keep markdown/code punctuation attached to the following word where
+  // possible. This makes each update readable without altering the source
+  // string or attempting to parse incomplete markdown.
+  const match = text.match(/^\s*\S+\s*/);
+  if (match) return match[0];
+  return text;
+}
+
 // Queues streamed deltas and reveals them on animation frames. This keeps the
 // markdown renderer stable while still making the response feel live.
 export default function ProgressiveMarkdown({ content = '', streaming = false, onRevealAll, instant = false, deliveryPath = 'unknown' }) {
@@ -15,7 +25,7 @@ export default function ProgressiveMarkdown({ content = '', streaming = false, o
   const targetRef = useRef(safeContent);
   useEffect(() => {
     targetRef.current = safeContent;
-    if (instant || !streaming) {
+    if (instant) {
       visibleRef.current = safeContent;
       queueRef.current = '';
       setVisible(safeContent);
@@ -31,13 +41,29 @@ export default function ProgressiveMarkdown({ content = '', streaming = false, o
     const tick = (now) => {
       const backlog = queueRef.current.length;
       if (backlog) {
+        // Reveal complete lexical units rather than arbitrary characters.
+        // Provider deltas may split a word, so the queue waits for whitespace
+        // when available and otherwise holds the incomplete fragment until the
+        // next delta. The final fragment is flushed by the non-streaming pass.
         const elapsed = lastRef.current ? now - lastRef.current : 16;
-        const rate = Math.min(450, 200 + Math.max(0, backlog - 400) * 0.2);
-        const count = Math.max(1, Math.round(rate * Math.min(elapsed, 40) / 1000));
-        const next = queueRef.current.slice(0, count);
-        queueRef.current = queueRef.current.slice(next.length);
-        visibleRef.current += next;
-        setVisible(visibleRef.current);
+        const wordsPerFrame = elapsed > 32 ? 2 : 1;
+        let next = '';
+        let remaining = queueRef.current;
+        for (let i = 0; i < wordsPerFrame && remaining; i += 1) {
+          const chunk = takeNaturalChunk(remaining);
+          if (!chunk || (chunk === remaining && streaming && !/\s/.test(remaining))) break;
+          next += chunk;
+          remaining = remaining.slice(chunk.length);
+        }
+        if (!next && !streaming) next = remaining;
+        if (next) {
+          queueRef.current = remaining;
+          visibleRef.current += next;
+          setVisible(visibleRef.current);
+          if (typeof performance !== 'undefined') {
+            console.debug('[Atlas stream render]', { at: performance.now(), visibleLength: visibleRef.current.length });
+          }
+        }
       }
       lastRef.current = now;
       if (queueRef.current.length || streaming) frameRef.current = requestAnimationFrame(tick);

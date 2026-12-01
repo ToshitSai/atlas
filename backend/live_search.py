@@ -34,6 +34,7 @@ import os
 import re
 import socket
 import ssl
+import threading
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 import urllib.error
@@ -42,15 +43,17 @@ import urllib.request
 
 import backend.config
 
-_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 AtlasAssistant/3.1"
+_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 _CONNECT_TIMEOUT = 4.0
 _READ_TIMEOUT = 6.0
 _MAX_RESPONSE_BYTES = 1_048_576  # 1 MB
 _MAX_REDIRECTS = 3
 
-# Query cache to prevent hammering providers
+# Query cache to prevent hammering providers (thread-safe and bounded)
 _SEARCH_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
-_CACHE_TTL = 300  # 5 minutes
+_CACHE_TTL = 60  # Keep live answers fresh across rapid repeated queries.
+_CACHE_MAX = 500  # Strict memory bound against unbounded heap growth
+_CACHE_LOCK = threading.Lock()
 
 # ============================================================================
 # 1. SSRF & DNS Rebinding Protection
@@ -318,26 +321,30 @@ class SearchResult:
 
 
 class ProviderHealthTracker:
-    """Monitors health, errors, and rate limits for search providers."""
+    """Monitors health, errors, and rate limits for search providers with thread-safety."""
 
     def __init__(self):
         self._failures: Dict[str, int] = {}
         self._cooldown_until: Dict[str, float] = {}
+        self._lock = threading.Lock()
 
     def is_available(self, provider: str) -> bool:
-        cooldown = self._cooldown_until.get(provider, 0.0)
-        return time.time() >= cooldown
+        with self._lock:
+            cooldown = self._cooldown_until.get(provider, 0.0)
+            return time.time() >= cooldown
 
     def record_success(self, provider: str) -> None:
-        self._failures[provider] = 0
-        self._cooldown_until[provider] = 0.0
+        with self._lock:
+            self._failures[provider] = 0
+            self._cooldown_until[provider] = 0.0
 
     def record_failure(self, provider: str, error_msg: str = "") -> None:
-        count = self._failures.get(provider, 0) + 1
-        self._failures[provider] = count
-        # If rate limited (429) or multiple failures, cooldown for 60s
-        if "429" in error_msg or "rate limit" in error_msg.lower() or count >= 3:
-            self._cooldown_until[provider] = time.time() + 60.0
+        with self._lock:
+            count = self._failures.get(provider, 0) + 1
+            self._failures[provider] = count
+            # If rate limited (429) or multiple failures, cooldown for 60s
+            if "429" in error_msg or "rate limit" in error_msg.lower() or count >= 3:
+                self._cooldown_until[provider] = time.time() + 60.0
 
 
 health_tracker = ProviderHealthTracker()
@@ -462,10 +469,11 @@ def _search_duckduckgo_lite(query: str, limit: int = 5) -> List[SearchResult]:
         from bs4 import BeautifulSoup
         soup = BeautifulSoup(html, "html.parser")
 
-        link_tags = soup.find_all("a", class_="result-link")
-        snippet_tags = soup.find_all("td", class_="result-snippet")
+        for a_tag in soup.find_all("a", class_="result-link"):
+            tr = a_tag.find_parent("tr")
+            if tr and "result-sponsored" in (tr.get("class") or []):
+                continue
 
-        for i, a_tag in enumerate(link_tags):
             raw_href = a_tag.get("href", "")
             if "uddg=" in raw_href:
                 qs = urllib.parse.parse_qs(urllib.parse.urlparse(raw_href).query)
@@ -475,10 +483,19 @@ def _search_duckduckgo_lite(query: str, limit: int = 5) -> List[SearchResult]:
 
             if not clean_url.startswith("http") or clean_url in seen_urls or not is_safe_url(clean_url):
                 continue
+            clean_url_lower = clean_url.lower()
+            if "duckduckgo.com" in clean_url_lower or "wikipedia.org" in clean_url_lower or "wikimedia.org" in clean_url_lower:
+                continue
             seen_urls.add(clean_url)
 
+            snippet = ""
+            next_tr = tr.find_next_sibling("tr") if tr else None
+            if next_tr:
+                snip_td = next_tr.find("td", class_="result-snippet")
+                if snip_td:
+                    snippet = re.sub(r"\s+", " ", snip_td.get_text(separator=" ", strip=True)).strip()
+
             title = re.sub(r"\s+", " ", a_tag.get_text(separator=" ", strip=True)).strip()
-            snippet = re.sub(r"\s+", " ", snippet_tags[i].get_text(separator=" ", strip=True)).strip() if i < len(snippet_tags) else ""
             netloc = urllib.parse.urlparse(clean_url).netloc
 
             results.append(SearchResult(
@@ -498,44 +515,54 @@ def _search_duckduckgo_lite(query: str, limit: int = 5) -> List[SearchResult]:
         return []
 
 
-def _search_wikipedia_rest(query: str, limit: int = 3) -> List[SearchResult]:
-    """Encyclopedia fallback via Wikipedia REST API."""
-    if not health_tracker.is_available("wikipedia"):
+def _search_openalex(query: str, limit: int = 5) -> List[SearchResult]:
+    """Keyless scientific and technical literature search via OpenAlex."""
+    if not health_tracker.is_available("openalex"):
+        return []
+    clean_query = query.strip()
+    if not clean_query:
         return []
     try:
-        search_url = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
-            "action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": limit
+        url = "https://api.openalex.org/works?" + urllib.parse.urlencode({
+            "search": clean_query,
+            "per-page": limit
         })
-        req = urllib.request.Request(search_url, headers={"User-Agent": _USER_AGENT})
+        req = urllib.request.Request(url, headers={
+            "User-Agent": _USER_AGENT,
+            "Accept": "application/json"
+        })
         with urllib.request.urlopen(req, timeout=_CONNECT_TIMEOUT + _READ_TIMEOUT) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        hits = data.get("query", {}).get("search", [])
-
-        results = []
-        for h in hits:
-            title = h.get("title", "")
-            summary_url = "https://en.wikipedia.org/api/rest_v1/page/summary/" + urllib.parse.quote(title.replace(" ", "_"))
-            s_req = urllib.request.Request(summary_url, headers={"User-Agent": _USER_AGENT})
-            try:
-                with urllib.request.urlopen(s_req, timeout=4.0) as s_resp:
-                    s_data = json.loads(s_resp.read().decode("utf-8"))
-                    extract = s_data.get("extract", "")
-                    page_url = s_data.get("content_urls", {}).get("desktop", {}).get("page", f"https://en.wikipedia.org/wiki/{urllib.parse.quote(title)}")
-                    if extract and is_safe_url(page_url):
-                        results.append(SearchResult(
-                            title=title,
-                            url=page_url,
-                            snippet=extract[:400],
-                            source_provider="Wikipedia",
-                            publisher="wikipedia.org"
-                        ))
-            except Exception:
+        results: List[SearchResult] = []
+        for w in data.get("results", []):
+            title = w.get("title") or ""
+            raw_url = w.get("doi") or (w.get("primary_location") or {}).get("landing_page_url") or ""
+            if not raw_url or not is_safe_url(raw_url):
                 continue
-        health_tracker.record_success("wikipedia")
+            pub_year = w.get("publication_year")
+            venue = (w.get("primary_location") or {}).get("source", {}) or {}
+            venue_name = venue.get("display_name") or "Academic Source"
+            snippet = f"Published in {venue_name} ({pub_year}). Citations: {w.get('cited_by_count', 0)}."
+            results.append(SearchResult(
+                title=title,
+                url=raw_url,
+                snippet=snippet,
+                source_provider="OpenAlex",
+                publisher=urllib.parse.urlparse(raw_url).netloc or venue_name,
+                published_date=str(pub_year) if pub_year else None
+            ))
+            if len(results) >= limit:
+                break
+        health_tracker.record_success("openalex")
         return results
     except Exception as exc:
-        health_tracker.record_failure("wikipedia", str(exc))
+        health_tracker.record_failure("openalex", str(exc))
         return []
+
+
+def _search_wikipedia_rest(query: str, limit: int = 3) -> List[SearchResult]:
+    """Wikipedia is banned per system directive — always return empty list."""
+    return []
 
 
 # ============================================================================
@@ -555,10 +582,11 @@ def execute_live_web_search(
 
     now = time.time()
     cache_key = clean_query.lower()
-    if cache_key in _SEARCH_CACHE:
-        ts, cached_hits = _SEARCH_CACHE[cache_key]
-        if now - ts < _CACHE_TTL:
-            return {"query": clean_query, "results": cached_hits[:limit], "total": len(cached_hits), "status": "cached"}
+    with _CACHE_LOCK:
+        if cache_key in _SEARCH_CACHE:
+            ts, cached_hits = _SEARCH_CACHE[cache_key]
+            if now - ts < _CACHE_TTL:
+                return {"query": clean_query, "results": cached_hits[:limit], "total": len(cached_hits), "status": "cached"}
 
     hits: List[SearchResult] = []
     used_provider = "none"
@@ -585,11 +613,10 @@ def execute_live_web_search(
         if hits:
             used_provider = "duckduckgo_lite"
 
-    # 3. Encyclopedia Fallback
     if not hits:
-        hits = _search_wikipedia_rest(clean_query, limit=limit)
+        hits = _search_openalex(clean_query, limit=limit)
         if hits:
-            used_provider = "wikipedia_rest"
+            used_provider = "openalex"
 
     if not hits:
         # Honest status: never fabricates fake search hits
@@ -602,11 +629,14 @@ def execute_live_web_search(
             "message": "Live web search is currently unavailable across all providers."
         }
 
-    # Deduplicate by normalized URL
+    # Deduplicate by normalized URL (strictly banning wikipedia/wikimedia)
     seen_urls: Set[str] = set()
     unique_hits: List[SearchResult] = []
     for h in hits:
         canon_url = h.url.rstrip("/")
+        canon_lower = canon_url.lower()
+        if "wikipedia.org" in canon_lower or "wikimedia.org" in canon_lower:
+            continue
         if canon_url and canon_url not in seen_urls:
             seen_urls.add(canon_url)
             h.authority_score = calculate_authority_score(h.url)
@@ -625,7 +655,12 @@ def execute_live_web_search(
                 pass
 
     serializable_hits = [asdict(h) for h in unique_hits]
-    _SEARCH_CACHE[cache_key] = (now, serializable_hits)
+    with _CACHE_LOCK:
+        if len(_SEARCH_CACHE) >= _CACHE_MAX:
+            oldest_keys = sorted(_SEARCH_CACHE.keys(), key=lambda k: _SEARCH_CACHE[k][0])[:50]
+            for ok in oldest_keys:
+                _SEARCH_CACHE.pop(ok, None)
+        _SEARCH_CACHE[cache_key] = (now, serializable_hits)
 
     return {
         "query": clean_query,

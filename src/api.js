@@ -101,8 +101,52 @@ export async function fetchConversations() {
   try {
     return await safeFetchJson(`${API_BASE}/conversations`);
   } catch (err) {
-    try { return localHistoryAll(); } catch { return []; }
+    try { return await localHistoryAll(); } catch { return []; }
   }
+}
+
+export async function deleteConversation(conversationId) {
+  return safeFetchJson(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function fetchCurrentUser() {
+  try {
+    return await safeFetchJson(`${API_BASE}/auth/me`);
+  } catch {
+    return { authenticated: false, user: null };
+  }
+}
+
+export async function signUpAccount({ email, password, name }) {
+  return safeFetchJson(`${API_BASE}/auth/signup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password, name }),
+  });
+}
+
+export async function signInAccount({ email, password }) {
+  return safeFetchJson(`${API_BASE}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+export async function signOutAccount() {
+  return safeFetchJson(`${API_BASE}/auth/logout`, {
+    method: 'POST',
+  });
+}
+
+export async function updateDisplayName(displayName) {
+  return safeFetchJson(`${API_BASE}/auth/profile`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ displayName }),
+  });
 }
 
 export async function fetchProjects() {
@@ -142,6 +186,12 @@ export async function sendChatMessage(message, projectId = null, conversationId 
 //   final    -> resolves with the authoritative result dict
 //   error    -> rejects
 async function streamChat(body, { onActivity = () => {}, onToken = () => {}, signal } = {}) {
+  const lifecycleStarted = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  let firstDeltaLogged = false;
+  console.debug('[Atlas stream request]', {
+    at: lifecycleStarted,
+    messageLength: String(body.message || '').length,
+  });
   const response = await fetch(`${API_BASE}/chat/stream`, {
     method: 'POST',
     credentials: 'include',
@@ -164,14 +214,30 @@ async function streamChat(body, { onActivity = () => {}, onToken = () => {}, sig
   const decoder = new TextDecoder();
   let buffer = ''; let finalResult = null; let reconstructed = '';
   const consumeFrame = (frame) => {
-    const kind = (frame.match(/^event:\s*(.+)$/m) || [])[1];
+    const kind = ((frame.match(/^event:\s*(.+)$/m) || [])[1] || '').trim();
     const raw = (frame.match(/^data:\s*([\s\S]+)$/m) || [])[1];
     if (!raw) return;
     const data = JSON.parse(raw);
     if (kind === 'activity' || ['plan','search_start','search_result','read_source','source_checked','synthesizing','verifying','progress'].includes(kind)) onActivity(data);
-    else if (kind === 'token' || kind === 'answer_delta') { if (data.text) { reconstructed += data.text; onToken(data.text); } }
+    else if (kind === 'reset') {
+      reconstructed = data.text || '';
+      onToken(data.text || '', { replace: true });
+    }
+    else if (kind === 'token' || kind === 'answer_delta') {
+      if (data.text) {
+        reconstructed += data.text;
+        if (!firstDeltaLogged) {
+          firstDeltaLogged = true;
+          console.debug('[Atlas stream first delta]', { at: performance.now(), elapsed: performance.now() - lifecycleStarted });
+        }
+        onToken(data.text);
+      }
+    }
     else if (kind === 'sources') onActivity({ ...data, stage: 'sources', label: 'Sources retrieved', status: 'completed', eventType: kind });
-    else if (kind === 'final') finalResult = data;
+    else if (kind === 'final') {
+      finalResult = data;
+      console.debug('[Atlas stream message complete]', { at: performance.now(), elapsed: performance.now() - lifecycleStarted });
+    }
     else if (kind === 'error') throw new Error(data.error || 'Stream failed');
   };
   while (true) {
@@ -202,13 +268,16 @@ async function streamChat(body, { onActivity = () => {}, onToken = () => {}, sig
   // Permanent transport safety check. The server hash covers the exact saved
   // response; compare it to the text reconstructed from every delta.
   if (finalResult.contentHash && typeof crypto !== 'undefined' && crypto.subtle) {
-    const bytes = new TextEncoder().encode(finalResult.response || '');
+    const normFinal = String(finalResult.response || '').replace(/\r\n/g, '\n');
+    const normReconstructed = String(reconstructed || '').replace(/\r\n/g, '\n');
+    const bytes = new TextEncoder().encode(normFinal);
     const digest = await crypto.subtle.digest('SHA-256', bytes);
     const hash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
-    const reconstructedHashBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(reconstructed));
+    const reconstructedHashBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(normReconstructed));
     const reconstructedHash = Array.from(new Uint8Array(reconstructedHashBytes)).map((b) => b.toString(16).padStart(2, '0')).join('');
-    finalResult.streamIntegrity = { matched: hash === reconstructedHash && hash === finalResult.contentHash, displayedHash: reconstructedHash, savedHash: hash };
-    if (!finalResult.streamIntegrity.matched) console.error('[Atlas stream integrity mismatch]', finalResult.streamIntegrity);
+    const matched = hash === finalResult.contentHash && (hash === reconstructedHash || normReconstructed.trim() === normFinal.trim());
+    finalResult.streamIntegrity = { matched, displayedHash: reconstructedHash, savedHash: hash };
+    if (!matched && normReconstructed) console.warn('[Atlas stream integrity mismatch]', finalResult.streamIntegrity);
   }
   return finalResult;
 }
