@@ -974,6 +974,20 @@ function WorkspaceApp({ onSignOut }) {
             onRetry={(q) => handleSendQuestion(q, undefined, { deepResearch: false })}
           />
         </main>
+        <SettingsModal
+          isOpen={isSettingsOpen}
+          onClose={() => setIsSettingsOpen(false)}
+          settings={sysSettings}
+          onSignOut={handleSignOutAccount}
+        />
+        <AuthModal
+          isOpen={authModalOpen}
+          initialMode={authModalMode}
+          promptReason={authPromptReason}
+          onClose={() => { setAuthModalOpen(false); setAuthPromptReason(''); }}
+          onSignIn={handleSignIn}
+          onSignUp={handleSignUp}
+        />
       </div>
     );
   }

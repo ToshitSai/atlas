@@ -52,17 +52,25 @@ BUILD_TIME = os.environ.get("ATLAS_BUILD_TIME") or datetime.now(timezone.utc).is
 # ---------------------------------------------------------------------------
 SESSION_COOKIE = "atlas_sid"
 SESSION_MAX_AGE = 60 * 60 * 24 * 365      # 1 year
-_configured_session_secret = os.environ.get("SESSION_SIGNING_SECRET")
+_configured_session_secret = (os.environ.get("SESSION_SIGNING_SECRET") or "").strip()
 if _configured_session_secret:
     if len(_configured_session_secret.encode("utf-8")) < 32:
         raise RuntimeError("SESSION_SIGNING_SECRET must contain at least 32 bytes.")
     SESSION_SIGNING_SECRET = _configured_session_secret.encode("utf-8")
 else:
-    if os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
-        raise RuntimeError("SESSION_SIGNING_SECRET is required in deployed environments (minimum 32 bytes).")
-    # Development-only secret. It intentionally changes on restart and is never
-    # derived from public deployment metadata.
-    SESSION_SIGNING_SECRET = secrets.token_bytes(32)
+    # Derive a persistent 32-byte key from private deployment credentials if
+    # SESSION_SIGNING_SECRET is not explicitly configured; fall back to an
+    # ephemeral 32-byte random secret in local/dev environments.
+    _private_seed = (
+        os.environ.get("DATABASE_URL")
+        or os.environ.get("BLOB_READ_WRITE_TOKEN")
+        or os.environ.get("OPENAI_API_KEY")
+        or ""
+    ).strip()
+    if _private_seed:
+        SESSION_SIGNING_SECRET = hashlib.sha256(f"atlas-sid-v1:{_private_seed}".encode("utf-8")).digest()
+    else:
+        SESSION_SIGNING_SECRET = secrets.token_bytes(32)
 MAX_REQUEST_BYTES = 1_000_000             # 1 MB body cap for JSON chat/commands
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024       # 50 MB body cap for file uploads
 MAX_MESSAGE_CHARS = 8000                  # per-message cap (enforced in chat)
@@ -693,10 +701,16 @@ def _deep_provider_health():
 @app.get("/api/config")
 def config_status():
     """Returns system configuration status without exposing secrets."""
-    from backend.llm import get_llm_telemetry
+    from backend.llm import get_llm_telemetry, default_provider_policy, cloud_fallback_allowed, check_local_endpoint_health
+    local_diag = check_local_endpoint_health(timeout=1.5)
     return {
         "openai": {
             "configured": bool(os.environ.get("OPENAI_API_KEY"))
+        },
+        "local": local_diag,
+        "routingPolicy": {
+            "defaultProvider": default_provider_policy(),
+            "allowCloudFallback": cloud_fallback_allowed(),
         },
         "database": {
             "configured": store.database_health(),
@@ -1006,10 +1020,6 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
     math_result = bayes_prior_shift(math_task["text"]) if math_task else None
     routing_decision = classify_research_route(handler_message)
     requested_model = str(payload.get("model") or "").strip()
-    # Live web-search requests default to Gemini for answer synthesis when configured
-    # and when no specific user model was selected. Other routes retain the user's selected model.
-    if not requested_model and routing_decision.get("mode") == "web_search" and os.environ.get("GEMINI_API_KEY"):
-        llm_mod.set_selected_provider("gemini")
     execution_mode = classify_mode(message, routing_decision)
     # Persist the selected mode once per user request. Streamed/project updates
     # read this state; they never reclassify partial assistant output.
@@ -1048,6 +1058,7 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
         request_id, message, files=chat_files,
         conversation_context=router_context, active_mode=effective_mode,
         preferred_model=requested_model,
+        streaming=bool(token_callback),
     )
     model_router.apply(routing)
 
