@@ -147,9 +147,9 @@ _PROVIDER_PROFILES: List[Tuple[str, str, str, int, int, int, int, int, List[str]
     ("mistral", "MISTRAL_MODEL", "mistral-small-latest", 32000, 1, 2, 2, 2,
      [CAP_GENERAL, CAP_SUMMARIZATION, CAP_WRITING],
      ["cheapest & fastest", "simple general queries"]),
-    ("local", "LOCAL_LLM_MODEL", "local-qwen3-8b", 32768, 3, 1, 3, 3,
+    ("local", "LOCAL_LLM_MODEL", "qwen3-1.7b-gen4", 32768, 3, 1, 3, 3,
      [CAP_GENERAL, CAP_CODING, CAP_REASONING, CAP_MATH, CAP_WRITING, CAP_SUMMARIZATION, CAP_TOOLS],
-     ["local Qwen3-8B (local)", "optional tunnel provider"]),
+     ["local Qwen3-1.7B Gen-4 (local)", "optional tunnel provider"]),
 ]
 
 
@@ -715,13 +715,23 @@ def route(request_id: str, message: str,
         norm = (preferred_model or "").strip().lower()
         if norm:
             decision.requested_model = preferred_model.strip()
-            if norm in ("atlas large", "atlas-large", "atlas_large"):
-                # Atlas Large: flagship high-capacity model (gemini-2.5-flash / anthropic)
-                large_order = [p for p in ["gemini", "anthropic", "openai", "mistral"] if p in order]
+            if any(k in norm for k in ("gen-4", "gen4", "local", "qwen", "atlas research")):
+                # Atlas Research (Gen-4 Local): local fine-tuned Qwen model
+                local_order = [p for p in ["local", "gemini", "openai", "anthropic", "mistral"] if p in order]
+                if local_order:
+                    order = local_order + [p for p in order if p not in local_order]
+            elif any(k in norm for k in ("atlas large", "claude", "anthropic")):
+                # Atlas Large: flagship Anthropic Claude model
+                large_order = [p for p in ["anthropic", "gemini", "openai", "mistral"] if p in order]
                 if large_order:
                     order = large_order + [p for p in order if p not in large_order]
-            elif norm in ("atlas fast", "atlas-fast", "atlas_fast"):
-                # Atlas Fast: low-latency fast model
+            elif any(k in norm for k in ("atlas balanced", "openai", "gpt")):
+                # Atlas Balanced: OpenAI GPT model
+                balanced_order = [p for p in ["openai", "gemini", "anthropic", "mistral"] if p in order]
+                if balanced_order:
+                    order = balanced_order + [p for p in order if p not in balanced_order]
+            elif any(k in norm for k in ("atlas fast", "gemini", "google")):
+                # Atlas Fast: Google Gemini low-latency model
                 fast_order = [p for p in ["gemini", "mistral", "openai", "anthropic"] if p in order]
                 if fast_order:
                     order = fast_order + [p for p in order if p not in fast_order]
@@ -732,7 +742,7 @@ def route(request_id: str, message: str,
                 if reasoning_order:
                     order = reasoning_order + [p for p in order if p not in reasoning_order]
             else:
-                matched_p = next((p for p in order if p == norm or norm in p or norm in str(model_id_for(p) or "").lower()), None)
+                matched_p = next((p for p in order if p == norm or p in norm or norm in p or norm in str(model_id_for(p) or "").lower()), None)
                 if matched_p:
                     order = [matched_p] + [p for p in order if p != matched_p]
 

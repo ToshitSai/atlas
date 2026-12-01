@@ -29,7 +29,7 @@ export default function SourceCards({
           <path d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z" />
         </svg>
         <span>
-          {sources.length} Source{sources.length === 1 ? '' : 's'} Referenced
+          {`${sources.length} ${sources.length === 1 ? 'Source' : 'Sources'} Referenced`}
         </span>
         <svg
           className={`h-3 w-3 text-[var(--text-muted)] transform transition-transform duration-200 ${isExpanded ? 'rotate-180' : ''}`}

@@ -68,3 +68,19 @@ def test_live_search_execution():
     first = res["results"][0]
     assert first["url"].startswith("http")
     assert "python" in (first["title"] + first["snippet"]).lower()
+
+
+def test_wikipedia_and_wikimedia_strictly_excluded_from_search():
+    from backend.web_search import search_web
+    res = execute_live_web_search("Sam Altman biography", limit=5, fetch_full_content=False)
+    for r in res.get("results", []):
+        url_lower = r["url"].lower()
+        assert "wikipedia.org" not in url_lower, f"Wikipedia URL found: {r['url']}"
+        assert "wikimedia.org" not in url_lower, f"Wikimedia URL found: {r['url']}"
+
+    web_results = search_web("Sam Altman", limit=5)
+    for r in web_results:
+        url_lower = (r.get("url") or "").lower()
+        assert "wikipedia.org" not in url_lower, f"Wikipedia URL found in search_web: {r.get('url')}"
+        assert "wikimedia.org" not in url_lower, f"Wikimedia URL found in search_web: {r.get('url')}"
+

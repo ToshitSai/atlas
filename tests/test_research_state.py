@@ -15,9 +15,9 @@ from conftest import store_mod
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-def _seed_project(store, pid="proj-rs"):
+def _seed_project(store, pid="proj-rs", owner_id=None):
     store.create_project(pid, "Research: fraud study", "Train a fraud detection model",
-                         "creditcard.csv", 60, None)
+                         "creditcard.csv", 60, None, owner_id=owner_id)
     return pid
 
 
@@ -80,11 +80,18 @@ def api_client():
         yield client
 
 
+def _owner_id(client):
+    from backend.main import _read_session
+    if "atlas_sid" not in client.cookies:
+        client.get("/api/health")
+    return _read_session(client.cookies["atlas_sid"])
+
+
 # ---------------------------------------------------------------------------
 # §14 structured research state
 # ---------------------------------------------------------------------------
 def test_research_state_returns_structured_session(api_client, isolate_store):
-    pid = _seed_project(isolate_store)
+    pid = _seed_project(isolate_store, owner_id=_owner_id(api_client))
     _seed_artifacts(isolate_store, pid)
 
     r = api_client.get(f"/api/projects/{pid}/research-state")
@@ -114,7 +121,7 @@ def test_research_state_returns_structured_session(api_client, isolate_store):
 
 
 def test_research_state_pipeline_states_come_from_real_artifacts(api_client, isolate_store):
-    pid = _seed_project(isolate_store)
+    pid = _seed_project(isolate_store, owner_id=_owner_id(api_client))
     _seed_artifacts(isolate_store, pid)
     body = api_client.get(f"/api/projects/{pid}/research-state").json()
 
@@ -134,7 +141,7 @@ def test_research_state_pipeline_states_come_from_real_artifacts(api_client, iso
 
 def test_research_state_is_honest_when_artifacts_missing(api_client, isolate_store):
     """A fresh project must show honest pending states, never fake values (§15)."""
-    pid = _seed_project(isolate_store, "proj-empty")
+    pid = _seed_project(isolate_store, "proj-empty", _owner_id(api_client))
     r = api_client.get(f"/api/projects/{pid}/research-state")
     assert r.status_code == 200
     body = r.json()
@@ -161,7 +168,7 @@ def test_research_state_404_for_unknown_project(api_client):
 
 def test_running_project_shows_running_pipeline_state(api_client, isolate_store):
     """While the orchestrator runs, stages in RUNNING show running language."""
-    pid = _seed_project(isolate_store, "proj-running")
+    pid = _seed_project(isolate_store, "proj-running", _owner_id(api_client))
     isolate_store.update_stage_state(pid, "literature_search", "RUNNING")
     isolate_store.update_stage_state(pid, "baseline_training", "RUNNING")
     body = api_client.get(f"/api/projects/{pid}/research-state").json()

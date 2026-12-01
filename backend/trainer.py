@@ -54,7 +54,7 @@ def _train_with_sklearn(file_path: str, target_col: str, task_type: str, test_pa
         Xf = frame.drop(columns=[target_col])
         yf = frame[target_col]
         cat_cols = Xf.select_dtypes(include=['object', 'category', 'string']).columns
-        encoders = fit_encoders or {}
+        encoders = dict(fit_encoders or {})
         for c in cat_cols:
             if c not in encoders:
                 le = LabelEncoder()
@@ -75,41 +75,48 @@ def _train_with_sklearn(file_path: str, target_col: str, task_type: str, test_pa
             Xf[num_cols] = imp.transform(Xf[num_cols])
         return Xf, yf, encoders, list(num_cols)
 
-    X, y, encoders, num_cols = _preprocess(df)
-
-    scaler = StandardScaler().fit(X[num_cols]) if num_cols else None
-
-    def _scale(Xf):
-        if scaler is None:
-            return Xf
-        Xc = Xf.copy()
-        Xc[num_cols] = scaler.transform(Xc[num_cols])
-        return Xc
-
-    is_binary_class = (task_type == "classification" and y.nunique() <= 2)
-
-    if task_type == "classification" and y.nunique() <= 20:
-        le_y = LabelEncoder()
-        y_encoded = le_y.fit_transform(y.astype(str))
-        X = _scale(X)
+    # Split raw rows first; fitting encoders, imputers, or scalers before this
+    # point leaks holdout distribution information into reported metrics.
+    y_raw = df[target_col]
+    is_classification = task_type == "classification" and y_raw.nunique() <= 20
+    is_binary_class = is_classification and y_raw.nunique() <= 2
+    if is_classification:
         if test_path and os.path.exists(test_path):
-            df_test = _read(test_path).dropna(subset=[target_col])
-            X_test_raw, y_test_raw, _, _ = _preprocess(df_test, encoders)
-            X_test = _scale(X_test_raw)
-            y_test = le_y.transform(y_test_raw.astype(str))
-            X_train, y_train = X, y_encoded
+            train_raw = df
+            test_raw = _read(test_path).dropna(subset=[target_col])
+        else:
+            stratifier = y_raw.astype(str) if y_raw.value_counts().min() >= 2 else None
+            train_raw, test_raw = train_test_split(df, test_size=0.2, random_state=42, stratify=stratifier)
+        X_train_raw, y_train_raw, encoders, num_cols = _preprocess(train_raw)
+        X_test_raw, y_test_raw, _, _ = _preprocess(test_raw, encoders)
+        le_y = LabelEncoder()
+        y_train = le_y.fit_transform(y_train_raw.astype(str))
+        y_test = le_y.transform(y_test_raw.astype(str))
+        scaler = StandardScaler().fit(X_train_raw[num_cols]) if num_cols else None
+        X_train, X_test = X_train_raw.copy(), X_test_raw.copy()
+        if scaler is not None:
+            X_train[num_cols] = scaler.transform(X_train[num_cols])
+            X_test[num_cols] = scaler.transform(X_test[num_cols])
+        if test_path and os.path.exists(test_path):
             split_strategy = "Dataset's own provided train/test split (seed n/a)"
         else:
-            stratify_arg = y_encoded if len(np.unique(y_encoded)) > 1 else None
-            X_train, X_test, y_train, y_test = train_test_split(
-                X, y_encoded, test_size=0.2, random_state=42, stratify=stratify_arg)
             split_strategy = "Stratified 80/20 train/test split (random_state=42)"
     else:
         task_type = "regression"
         is_binary_class = False
-        y_encoded = pd.to_numeric(y, errors='coerce').fillna(0).values
-        X = _scale(X)
-        X_train, X_test, y_train, y_test = train_test_split(X, y_encoded, test_size=0.2, random_state=42)
+        if test_path and os.path.exists(test_path):
+            train_raw, test_raw = df, _read(test_path).dropna(subset=[target_col])
+        else:
+            train_raw, test_raw = train_test_split(df, test_size=0.2, random_state=42)
+        X_train_raw, y_train_raw, encoders, num_cols = _preprocess(train_raw)
+        X_test_raw, y_test_raw, _, _ = _preprocess(test_raw, encoders)
+        y_train = pd.to_numeric(y_train_raw, errors='coerce').fillna(0).values
+        y_test = pd.to_numeric(y_test_raw, errors='coerce').fillna(0).values
+        scaler = StandardScaler().fit(X_train_raw[num_cols]) if num_cols else None
+        X_train, X_test = X_train_raw.copy(), X_test_raw.copy()
+        if scaler is not None:
+            X_train[num_cols] = scaler.transform(X_train[num_cols])
+            X_test[num_cols] = scaler.transform(X_test[num_cols])
         split_strategy = "80/20 train/test split (random_state=42)"
 
     # Class imbalance handling: weight the minority (positive) class.

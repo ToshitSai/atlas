@@ -1,9 +1,9 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import AtlasLogo from './AtlasLogo';
 
 /**
  * Sidebar Navigation & Mobile Drawer:
- * Fixed 262px left rail on desktop, 82vw slide-in drawer on mobile.
+ * Fixed 328px left rail on desktop, 86vw slide-in drawer on mobile.
  */
 export default function Sidebar({
   activeNav = 'research',
@@ -13,12 +13,59 @@ export default function Sidebar({
   isMobileOpen = false,
   onMobileClose,
   historyItems = [],
+  activeConversationId = null,
   onSelectHistoryItem,
+  onDeleteHistoryItem,
+  currentUser = null,
+  onOpenAuth,
+  onSignOut,
+  onRenameUser,
   theme = 'system',
   onThemeChange,
   isOpen = true,
   onToggleSidebar,
 }) {
+  const [historySearch, setHistorySearch] = useState('');
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [nameDraft, setNameDraft] = useState('');
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [renameError, setRenameError] = useState('');
+
+  const filteredHistory = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    if (!q) return historyItems;
+    return historyItems.filter((chat) => {
+      const label = typeof (chat.title || chat.question) === 'string'
+        ? (chat.title || chat.question)
+        : (chat.title?.main || '');
+      return label.toLowerCase().includes(q);
+    });
+  }, [historyItems, historySearch]);
+
+  const startRename = () => {
+    setNameDraft(currentUser?.displayName || '');
+    setRenameError('');
+    setIsRenaming(true);
+  };
+
+  const submitRename = async (e) => {
+    e?.preventDefault();
+    const trimmed = nameDraft.trim();
+    if (!trimmed) {
+      setRenameError('Name cannot be empty.');
+      return;
+    }
+    setRenameBusy(true);
+    setRenameError('');
+    try {
+      await onRenameUser?.(trimmed);
+      setIsRenaming(false);
+    } catch (err) {
+      setRenameError(err?.message || 'Could not update name.');
+    } finally {
+      setRenameBusy(false);
+    }
+  };
   useEffect(() => {
     if (!isMobileOpen) return undefined;
     const closeOnEscape = (event) => { if (event.key === 'Escape') onMobileClose?.(); };
@@ -159,70 +206,128 @@ export default function Sidebar({
       {(!historyItems || historyItems.length === 0) && <div className="mt-4 h-4 shrink-0 bg-[var(--surface-alt)] border-b border-[var(--border-subtle)]" aria-hidden="true" />}
 
       {/* Navigation & History List */}
-      <nav className="sidebar-scroll-area hidden" aria-hidden="true" aria-label="Primary navigation">
-        <div className="px-2 text-xs font-medium text-[var(--text-muted)] mb-1.5 font-sans">
-          Workspace
-        </div>
-        {navItems.map((item) => {
-          const isActive = activeNav === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                onSelectNav(item.id);
-                onMobileClose?.();
-              }}
-              aria-current={isActive ? 'page' : undefined}
-              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-left nav-item-transition cursor-pointer ${
-                isActive
-                  ? 'bg-[var(--surface)] text-[var(--text-main)] font-semibold shadow-xs border-l-2 border-[var(--accent-yellow)]'
-                  : 'text-[var(--text-body)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)] font-normal'
-              }`}
-            >
-              <span className={isActive ? 'text-[var(--accent-amber)]' : 'text-[var(--text-muted)]'}>
-                {item.icon}
-              </span>
-              <span className="truncate min-w-0">{item.label}</span>
-            </button>
-          );
-        })}
-
-        {/* Recent Chat History Items if available */}
-        {historyItems && historyItems.length > 0 && (
-          <div className="pt-4 space-y-1">
-            <div className="px-2 text-xs font-medium text-[var(--text-muted)] mb-1 font-sans">
-              Recent Chats
-            </div>
-            {historyItems.slice(0, 10).map((chat, idx) => (
-              <button
-                key={chat.id || chat.conversationId || idx}
-                type="button"
-                onClick={() => {
-                  onSelectHistoryItem?.(chat);
-                  onMobileClose?.();
-                }}
-                className="w-full text-left px-2.5 py-1.5 rounded-lg text-[12px] text-[var(--text-body)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)] truncate transition-colors cursor-pointer flex items-center justify-between"
-              >
-                <span className="truncate pr-1">
-                  {typeof (chat.title || chat.question) === 'string'
-                    ? (chat.title || chat.question)
-                    : (chat.title?.main || 'Untitled chat')}
-                </span>
-              </button>
-            ))}
+      <nav className="sidebar-scroll-area flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-1" aria-label="Primary navigation">
+        {historyItems && historyItems.length > 3 && (
+          <div className="px-1 pb-2">
+            <input
+              type="search"
+              value={historySearch}
+              onChange={(e) => setHistorySearch(e.target.value)}
+              placeholder="Search chats…"
+              aria-label="Search chat history"
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] px-3 py-1.5 text-xs text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-amber)]"
+            />
           </div>
         )}
 
-        {onOpenSettings && (
-          <div className="pt-2">
+        {/* Recent Chat History Items */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between px-2 text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)] mb-1 font-sans">
+            <span>History</span>
+            {historyItems.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectNav?.('history');
+                  onMobileClose?.();
+                }}
+                className="text-[11px] normal-case tracking-normal text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer"
+              >
+                View all ({historyItems.length})
+              </button>
+            )}
+          </div>
+
+          {filteredHistory.length === 0 ? (
+            <p className="px-2 py-2 text-xs text-[var(--text-muted)] whitespace-normal">
+              {historyItems.length === 0 ? 'No saved chats yet.' : 'No matching chats.'}
+            </p>
+          ) : (
+            filteredHistory.slice(0, 25).map((chat, idx) => {
+              const chatId = chat.conversationId || chat.id;
+              const isActive = activeConversationId && chatId === activeConversationId;
+              const label = typeof (chat.title || chat.question) === 'string'
+                ? (chat.title || chat.question)
+                : (chat.title?.main || 'Untitled chat');
+              return (
+                <div
+                  key={chatId || idx}
+                  className={`group flex items-center gap-1 rounded-xl pr-1 transition-colors ${
+                    isActive
+                      ? 'bg-[var(--surface)] text-[var(--text-main)] shadow-xs border-l-2 border-[var(--accent-amber)]'
+                      : 'text-[var(--text-body)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectHistoryItem?.(chat);
+                      onMobileClose?.();
+                    }}
+                    className="flex-1 min-w-0 text-left px-2.5 py-2 text-[13px] truncate cursor-pointer font-normal"
+                    title={label}
+                  >
+                    {label}
+                  </button>
+                  {onDeleteHistoryItem && chatId && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteHistoryItem(chatId);
+                      }}
+                      aria-label={`Delete ${label}`}
+                      title="Delete chat"
+                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded-md text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 transition-opacity cursor-pointer shrink-0"
+                    >
+                      <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                        <polyline points="3 6 5 6 21 6" />
+                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                      </svg>
+                    </button>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="pt-3 mt-2 border-t border-[var(--border-subtle)] space-y-0.5">
+          <div className="px-2 text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)] mb-1 font-sans">
+            Workspace
+          </div>
+          {navItems.filter((item) => ['research', 'history', 'training'].includes(item.id)).map((item) => {
+            const isActive = activeNav === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  onSelectNav(item.id);
+                  onMobileClose?.();
+                }}
+                aria-current={isActive ? 'page' : undefined}
+                className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-left nav-item-transition cursor-pointer ${
+                  isActive
+                    ? 'bg-[var(--surface)] text-[var(--text-main)] font-semibold shadow-xs'
+                    : 'text-[var(--text-body)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)] font-normal'
+                }`}
+              >
+                <span className={isActive ? 'text-[var(--accent-amber)]' : 'text-[var(--text-muted)]'}>
+                  {item.icon}
+                </span>
+                <span className="truncate min-w-0">{item.label}</span>
+              </button>
+            );
+          })}
+          {onOpenSettings && (
             <button
               type="button"
               onClick={() => {
                 onOpenSettings();
                 onMobileClose?.();
               }}
-              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-left text-[var(--text-body)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)] font-normal font-sans cursor-pointer"
+              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-left text-[var(--text-body)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)] font-normal font-sans cursor-pointer"
             >
               <span className="text-[var(--text-muted)]">
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24" aria-hidden="true">
@@ -232,16 +337,122 @@ export default function Sidebar({
               </span>
               <span className="truncate min-w-0">Settings</span>
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </nav>
 
-      <div className="flex-1 min-h-0" aria-hidden="true" />
       <div className="h-px w-full shrink-0 bg-[var(--border-subtle)]" aria-hidden="true" />
+
+      {/* Account Section (Sign in / Sign up / Logged-in Profile + Rename) */}
+      <div className="px-3 pt-2.5 pb-1 shrink-0">
+        {currentUser ? (
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] p-2.5 space-y-2">
+            {isRenaming ? (
+              <form onSubmit={submitRename} className="space-y-1.5">
+                <input
+                  type="text"
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  maxLength={80}
+                  aria-label="New display name"
+                  placeholder="Enter your name"
+                  autoFocus
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-main)] px-2.5 py-1.5 text-xs text-[var(--text-main)] focus:outline-none focus:border-[var(--accent-amber)]"
+                />
+                {renameError && <p className="text-[11px] text-red-500 whitespace-normal">{renameError}</p>}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="submit"
+                    disabled={renameBusy}
+                    className="flex-1 rounded-lg bg-[var(--text-main)] text-[var(--bg-main)] py-1 text-[11px] font-medium cursor-pointer disabled:opacity-60"
+                  >
+                    {renameBusy ? 'Saving…' : 'Save'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsRenaming(false)}
+                    className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="h-7 w-7 rounded-full bg-[var(--accent-amber)]/20 text-[var(--accent-amber)] text-xs font-semibold flex items-center justify-center shrink-0">
+                    {(currentUser.displayName || currentUser.email || 'U').slice(0, 1).toUpperCase()}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[var(--text-main)] truncate">
+                      {currentUser.displayName || 'Atlas User'}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)] truncate">
+                      {currentUser.email}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={startRename}
+                    aria-label="Rename display name"
+                    title="Rename your name"
+                    className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)] cursor-pointer"
+                  >
+                    <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                      <path d="M12 20h9" />
+                      <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSignOut?.()}
+                    aria-label="Sign out"
+                    title="Sign out"
+                    className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-red-500 hover:bg-red-500/10 cursor-pointer"
+                  >
+                    <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                      <polyline points="16 17 21 12 16 7" />
+                      <line x1="21" y1="12" x2="9" y2="12" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          onOpenAuth && (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenAuth('signin');
+                  onMobileClose?.();
+                }}
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] py-2 text-xs font-medium text-[var(--text-main)] transition-colors cursor-pointer"
+              >
+                Sign in
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenAuth('signup');
+                  onMobileClose?.();
+                }}
+                className="rounded-xl bg-[var(--text-main)] text-[var(--bg-main)] hover:opacity-90 py-2 text-xs font-semibold transition-opacity cursor-pointer"
+              >
+                Sign up
+              </button>
+            </div>
+          )
+        )}
+      </div>
 
       {/* Theme switch button */}
       {onThemeChange && (
-        <div className="px-3 py-3 shrink-0">
+        <div className="px-3 py-2.5 shrink-0">
           <button
             type="button"
             onClick={onThemeChange}
@@ -264,7 +475,7 @@ export default function Sidebar({
   return (
     <>
       {/* Desktop Fixed Left Rail (~262px) */}
-      <aside aria-hidden={!isOpen} inert={!isOpen ? '' : undefined} style={{ '--sidebar-w': '328px', width: isOpen ? 'var(--sidebar-w)' : '0px', minWidth: 0, flex: isOpen ? '0 0 var(--sidebar-w)' : '0 0 0px', boxSizing: 'border-box', background: '#F4F4F2', height: '100dvh', overflow: 'hidden', visibility: isOpen ? 'visible' : 'hidden', borderColor: isOpen ? '#E9E7E1' : 'transparent', transition: 'width 220ms ease-out, flex-basis 220ms ease-out, border-color 220ms ease-out' }} className="hidden md:flex shrink-0 border-r z-20 sidebar-desktop-rail">
+      <aside aria-hidden={!isOpen} inert={!isOpen ? '' : undefined} style={{ '--sidebar-w': '328px', width: isOpen ? 'var(--sidebar-w)' : '0px', minWidth: 0, flex: isOpen ? '0 0 var(--sidebar-w)' : '0 0 0px', boxSizing: 'border-box', background: 'var(--bg-left-nav)', height: '100dvh', overflow: 'hidden', visibility: isOpen ? 'visible' : 'hidden', borderColor: isOpen ? 'var(--border-subtle)' : 'transparent', transition: 'width 220ms ease-out, flex-basis 220ms ease-out, border-color 220ms ease-out' }} className="hidden md:flex shrink-0 border-r z-20 sidebar-desktop-rail">
         {content}
       </aside>
 

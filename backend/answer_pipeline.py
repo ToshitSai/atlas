@@ -70,10 +70,20 @@ def validate_response(
     mode: str = "NORMAL",
     citations: Any = None,
 ) -> dict[str, Any]:
-    """Validate the generated result and return a renderer-safe contract."""
+    """Validate the generated result, auto-repair code blocks, and return a renderer-safe contract."""
+    from backend.adversarial_guards import guard_adversarial_request
+    from backend.code_validator import repair_markdown_code_blocks
+    from backend.project_identity import sanitize_llm_identity_hallucinations
+
     text = normalize_question(answer)
     if not text:
         raise ValueError("Model returned an empty answer")
+    trap_reply = guard_adversarial_request(question)
+    if trap_reply:
+        text = trap_reply
+    else:
+        text = sanitize_llm_identity_hallucinations(text, question)
+        text = repair_markdown_code_blocks(text)
     normalized_mode = mode if mode in MODES else "NORMAL"
     previous = {
         normalize_question(item.get("content"))

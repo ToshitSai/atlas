@@ -12,6 +12,7 @@ from backend.calculator import try_evaluate
 from database.store import store
 import backend.config
 from backend.project_identity import identity_system_instruction
+from backend.scientific_grounding import is_scientific_propulsion_query, resolve_scientific_query, scientific_propulsion_system_instruction
 
 
 def _best_effort_store(label: str, fn, *args, **kwargs):
@@ -25,6 +26,7 @@ def _best_effort_store(label: str, fn, *args, **kwargs):
 INTENT_CATEGORIES = [
     "CONFIRM_PENDING_ACTION",
     "PROJECT_IDENTITY",
+    "SCIENTIFIC_GROUNDING",
     "ENTITY_INFORMATION",
     "RESEARCH_FOLLOWUP",
     "RESEARCH_CONTROL",
@@ -110,7 +112,7 @@ GENERAL_ASSISTANT_SYSTEM_PROMPT = (
     "Be concise but complete. Only include a link or citation when you are naming a specific "
     "external resource the user would genuinely benefit from opening, or when supporting a specific "
     "current/statistical claim. Do not add citations to general advice, explanations, opinions, coding, "
-    "or mathematics merely for decoration. When the current message is a follow-up, answer the requested operation first: lead with the requested detail, example, or simplification; mention earlier content in at most one short line; never repeat a definition already given unless the user asks for it. Label invented examples exactly 'Example (illustrative)' and never present made-up quotes, ticket numbers, or error messages as real.\n\n" + _BEHAVIOR_ANCHORS + "\n" + identity_system_instruction()
+    "or mathematics merely for decoration. When the current message is a follow-up, answer the requested operation first: lead with the requested detail, example, or simplification; mention earlier content in at most one short line; never repeat a definition already given unless the user asks for it. Label invented examples exactly 'Example (illustrative)' and never present made-up quotes, ticket numbers, or error messages as real.\n\n" + _BEHAVIOR_ANCHORS + "\n" + identity_system_instruction() + "\n" + scientific_propulsion_system_instruction()
 )
 
 CODING_SYSTEM_PROMPT = (
@@ -889,7 +891,6 @@ _KNOWN_SITE_LINKS = {
     "instagram": ("Instagram", "https://www.instagram.com", "It is a social platform for photos and short videos."),
     "youtube": ("YouTube", "https://www.youtube.com", "It is a platform for watching and sharing videos."),
     "google": ("Google", "https://www.google.com", "It is a search engine and web-services platform."),
-    "wikipedia": ("Wikipedia", "https://www.wikipedia.org", "It is a free online encyclopedia."),
     "facebook": ("Facebook", "https://www.facebook.com", "It is a social-networking platform."),
     "twitter": ("X", "https://x.com", "It is the social platform formerly known as Twitter."),
     "x.com": ("X", "https://x.com", "It is the social platform formerly known as Twitter."),
@@ -1121,10 +1122,14 @@ def classify_intent(
     if confirm_exact or confirm_pattern:
         return "CONFIRM_PENDING_ACTION"
 
-    # 1b. PROJECT_IDENTITY — questions about who founded/created AI Scientist, creator background, or what AI Scientist is.
+    # 1b. PROJECT_IDENTITY — questions about who founded/created Atlas, creator background, or what Atlas is.
     from backend.project_identity import is_identity_intent
     if is_identity_intent(message):
         return "PROJECT_IDENTITY"
+
+    # 1c. SCIENTIFIC_GROUNDING — historical Project Orion, aerospace propulsion physics
+    if is_scientific_propulsion_query(message):
+        return "SCIENTIFIC_GROUNDING"
 
     # Common-site link requests are direct, stable answers.  This must run
     # before the generic "google" / "open" web-search trigger.
@@ -1550,7 +1555,248 @@ def _starter_code_example(message: str, history: Optional[List[Dict[str, Any]]])
     return None
 
 
-def _general_answer(message: str, topic: Optional[str], history_ctx: str = "", on_token: Optional[Callable[[str], None]] = None, variation_instruction: str = "") -> str:
+_AMBIGUOUS_TERM_OPTIONS: Dict[str, Tuple[str, List[Tuple[str, str]]]] = {
+    "apple": (
+        "Apple",
+        [
+            ("Apple Inc.", "company, history, and leadership"),
+            ("iPhone", "models, specs, and comparisons"),
+            ("MacBook", "laptops, Apple Silicon, and performance"),
+            ("iPad & Apple Watch", "tablets and wearables"),
+            ("Apple Intelligence", "AI features and software ecosystem"),
+            ("Apple (fruit)", "nutrition, varieties, and cultivation"),
+            ("Apple stock (AAPL)", "financial overview and market info"),
+        ],
+    ),
+    "python": (
+        "Python",
+        [
+            ("Python (programming language)", "syntax, core features, and getting started"),
+            ("Python for AI & Data Science", "PyTorch, NumPy, pandas, and machine learning"),
+            ("Python for Web & APIs", "FastAPI, Django, and Flask"),
+            ("Python (snake)", "biology, species, and habitat"),
+            ("Python vs JavaScript / C++", "language comparison"),
+        ],
+    ),
+    "java": (
+        "Java",
+        [
+            ("Java (programming language)", "OOP, JVM, Spring Boot, and enterprise apps"),
+            ("Java vs JavaScript", "key differences and use cases"),
+            ("Java (island)", "geography, culture, and history in Indonesia"),
+            ("Java coffee", "origin and roast profile"),
+        ],
+    ),
+    "mercury": (
+        "Mercury",
+        [
+            ("Mercury (planet)", "orbit, extreme temperatures, and space missions"),
+            ("Mercury (element, Hg)", "chemical properties, uses, and toxicity"),
+            ("Freddie Mercury", "musician and lead vocalist of Queen"),
+            ("Mercury (mythology)", "Roman god of commerce and messages"),
+        ],
+    ),
+    "amazon": (
+        "Amazon",
+        [
+            ("Amazon (company)", "e-commerce, leadership, and Prime ecosystem"),
+            ("AWS (Amazon Web Services)", "cloud computing, EC2, S3, and AI services"),
+            ("Amazon Rainforest & River", "geography, biodiversity, and climate"),
+            ("Amazon stock (AMZN)", "business segments and market overview"),
+        ],
+    ),
+    "tesla": (
+        "Tesla",
+        [
+            ("Tesla, Inc.", "electric vehicles, Autopilot/FSD, and energy storage"),
+            ("Nikola Tesla", "inventor, AC electricity, and engineering legacy"),
+            ("Tesla (unit, T)", "SI unit of magnetic flux density in physics"),
+            ("Tesla stock (TSLA)", "market and financial overview"),
+        ],
+    ),
+    "meta": (
+        "Meta",
+        [
+            ("Meta Platforms", "company, Facebook, Instagram, WhatsApp, and Reality Labs"),
+            ("Meta AI / Llama", "open-weights LLMs and AI research"),
+            ("Meta (prefix / concept)", "self-referential meaning in philosophy, gaming, and data"),
+            ("HTML `<meta>` tag", "web metadata and SEO usage"),
+        ],
+    ),
+    "gemini": (
+        "Gemini",
+        [
+            ("Google Gemini", "AI models, capabilities, and API"),
+            ("Gemini (constellation / zodiac)", "astronomy and astrology"),
+            ("Project Gemini", "NASA's 1960s human spaceflight program"),
+            ("Gemini (exchange)", "cryptocurrency platform"),
+        ],
+    ),
+    "jaguar": (
+        "Jaguar",
+        [
+            ("Jaguar (animal)", "habitat, biology, and conservation"),
+            ("Jaguar Cars", "automotive brand, models, and EV transition"),
+            ("Jaguar (guitar / macOS)", "Fender Jaguar or Apple Mac OS X 10.2"),
+        ],
+    ),
+    "oracle": (
+        "Oracle",
+        [
+            ("Oracle Corporation", "database software, OCI cloud, and enterprise tech"),
+            ("Oracle Database / SQL", "architecture, PL/SQL, and performance"),
+            ("Oracle (mythology / Delphi)", "ancient prophecy and historical context"),
+            ("Blockchain Oracle", "off-chain data feeds for smart contracts"),
+        ],
+    ),
+    "rust": (
+        "Rust",
+        [
+            ("Rust (programming language)", "ownership, borrowing, memory safety, and Cargo"),
+            ("Rust (iron oxide)", "chemistry, corrosion, and prevention"),
+            ("Rust (video game)", "survival game mechanics and servers"),
+        ],
+    ),
+    "swift": (
+        "Swift",
+        [
+            ("Swift (programming language)", "iOS/macOS development and SwiftUI"),
+            ("Taylor Swift", "music career, discography, and tours"),
+            ("Swift (bird)", "biology and flight"),
+            ("SWIFT (banking network)", "international financial messaging"),
+        ],
+    ),
+    "saturn": (
+        "Saturn",
+        [
+            ("Saturn (planet)", "rings, moons like Titan/Enceladus, and Cassini mission"),
+            ("Saturn V", "NASA Apollo moon rocket"),
+            ("Saturn (mythology)", "Roman deity"),
+            ("Sega Saturn", "1990s gaming console"),
+        ],
+    ),
+    "shell": (
+        "Shell",
+        [
+            ("Command-line Shell", "Bash, Zsh, PowerShell, and scripting"),
+            ("Shell plc", "global energy and petrochemical company"),
+            ("Seashell / Electron shell", "biology or atomic physics"),
+        ],
+    ),
+    "spark": (
+        "Spark",
+        [
+            ("Apache Spark", "distributed data processing, PySpark, and Spark SQL"),
+            ("Electric spark", "physics of dielectric breakdown"),
+            ("Spark (email / EV)", "apps or vehicles"),
+        ],
+    ),
+    "spring": (
+        "Spring",
+        [
+            ("Spring Framework / Spring Boot", "Java backend framework and dependency injection"),
+            ("Spring (season)", "astronomy, equinox, and ecology"),
+            ("Mechanical spring", "Hooke's law and physics"),
+            ("Natural spring", "hydrology and groundwater"),
+        ],
+    ),
+}
+
+
+_BARE_NON_AMBIGUOUS_PREFIXES = (
+    "what", "who", "why", "how", "when", "where", "which", "explain", "define",
+    "describe", "tell", "compare", "write", "create", "build", "make", "code",
+    "implement", "debug", "fix", "calculate", "solve", "compute", "find",
+    "search", "open", "give", "list", "show", "help", "hi", "hello", "hey",
+    "thanks", "thank", "bye", "goodbye", "yes", "no", "ok", "okay", "sure",
+)
+
+
+def _is_bare_underspecified_term(message: str, history_ctx: str = "") -> Optional[str]:
+    """Return a clean display form if `message` is a bare 1-2 word term with
+    no question/command framing and not a reply to a prior disambiguation."""
+    if history_ctx and (
+        "what would you like to know about" in history_ctx.lower()
+        or "or are you looking for something else?" in history_ctx.lower()
+    ):
+        return None
+    raw = (message or "").strip()
+    if not raw or "?" in raw or "http://" in raw.lower() or "https://" in raw.lower():
+        return None
+    normalized = re.sub(r"[^\w\s+#-]", "", raw.lower()).strip()
+    words = normalized.split()
+    if not normalized or not (1 <= len(words) <= 2):
+        return None
+    if words[0] in _BARE_NON_AMBIGUOUS_PREFIXES:
+        return None
+    if re.fullmatch(r"[\d\s.+*/-]+", raw):
+        return None
+    if normalized in KNOWLEDGE and normalized not in _AMBIGUOUS_TERM_OPTIONS:
+        return None
+    return " ".join(w.capitalize() if w.islower() else w for w in raw.split())
+
+
+def _disambiguate_bare_term(message: str, history_ctx: str = "", allow_generic: bool = False) -> Optional[str]:
+    """Return a clean disambiguation menu for bare, underspecified 1-2 word
+    terms (e.g. 'apple', 'mercury', 'samsung', 'crane') when the user has not
+    asked a specific question or replied to a prior disambiguation prompt."""
+    display = _is_bare_underspecified_term(message, history_ctx=history_ctx)
+    if not display:
+        return None
+    normalized = re.sub(r"[^\w\s+#-]", "", message.lower()).strip()
+    entry = _AMBIGUOUS_TERM_OPTIONS.get(normalized)
+    if entry:
+        display_name, options = entry
+        lines = [f"What would you like to know about **{display_name}**?", ""]
+        for label, desc in options:
+            lines.append(f"- **{label}** – {desc}")
+        lines.extend(["", "Or are you looking for something else?"])
+        return "\n".join(lines)
+
+    if not allow_generic:
+        return None
+
+    options: List[Tuple[str, str]] = []
+    try:
+        from backend.web_search import search_web
+        hits = [
+            h for h in (search_web(message.strip(), limit=5) or [])
+            if "wikipedia.org" not in (h.get("url") or "").lower()
+            and "wikimedia.org" not in (h.get("url") or "").lower()
+            and (h.get("source") or "").lower() != "openalex"
+            and (h.get("title") or "").strip()
+        ]
+        seen_titles = set()
+        for h in hits:
+            title = re.sub(r"\s+", " ", h["title"]).strip()[:60]
+            t_low = title.lower()
+            if t_low in seen_titles:
+                continue
+            seen_titles.add(t_low)
+            snippet = re.sub(r"\s+", " ", (h.get("snippet") or "")).strip()
+            desc = (snippet[:75].rstrip(" ,;:-") + "...") if len(snippet) > 75 else (snippet or "overview and details")
+            options.append((title, desc))
+            if len(options) >= 5:
+                break
+    except Exception:
+        pass
+
+    if not options:
+        options = [
+            (f"{display} – overview & meaning", "core definition, background, and key facts"),
+            (f"{display} – products, work, or applications", "notable uses, releases, or features"),
+            (f"{display} – history & milestones", "origin and major developments"),
+            (f"{display} – comparisons & alternatives", "how it compares to related topics"),
+        ]
+
+    lines = [f"What would you like to know about **{display}**?", ""]
+    for label, desc in options:
+        lines.append(f"- **{label}** – {desc}")
+    lines.extend(["", "Or are you looking for something else?"])
+    return "\n".join(lines)
+
+
+def _general_answer(message: str, topic: Optional[str], history_ctx: str = "", on_token: Optional[Callable[[str], None]] = None, variation_instruction: str = "", last_assistant_message: str = "") -> str:
     """Answer a general question: built-in knowledge -> LLM -> honest fallback.
 
     No research/dataset/training language is injected (owner directive §2/§3).
@@ -1560,6 +1806,14 @@ def _general_answer(message: str, topic: Optional[str], history_ctx: str = "", o
     (seeded with the KB entry and recent conversation) instead of pasting the
     definition (fixes F3 "why is it useful?" and F4 "why does a CPU need cache?").
     """
+    combined_ctx = f"{history_ctx}\n{last_assistant_message or ''}"
+    disambiguation = _disambiguate_bare_term(message, history_ctx=combined_ctx, allow_generic=False)
+    if disambiguation:
+        if on_token is not None:
+            for token in re.findall(r"\S+\s*|\s+$", disambiguation):
+                on_token(token)
+        return disambiguation
+
     qtype = detect_question_type(message)
     known = lookup_known_answer(message, topic)
     # With a configured provider, let the writer produce a fresh formulation
@@ -1568,17 +1822,31 @@ def _general_answer(message: str, topic: Optional[str], history_ctx: str = "", o
     if known and qtype in ("definition", "factual") and not any_provider_configured():
         return known
 
+    disambig_ctx = ""
+    if last_assistant_message and "what would you like to know about" in last_assistant_message.lower():
+        disambig_ctx = (
+            f"Previous disambiguation menu shown to user:\n{last_assistant_message}\n"
+            f"The user selected: \"{message}\". Answer this selected topic directly and helpfully.\n\n"
+        )
+
     kb_seed = (
         f"Background you may draw on (do NOT paste verbatim unless it directly "
         f"answers the question):\n{known}\n\n"
     ) if known else ""
     prompt = (
-        f"{history_ctx}{kb_seed}"
+        f"{history_ctx}{disambig_ctx}{kb_seed}"
         "Treat the history above as context only. The CURRENT USER MESSAGE below "
         "is authoritative and must be answered; do not answer an earlier question. "
-        "Answer it directly and completely in natural English. "
-        "If the user message is a bare topic, concept, or entity name (such as 'apple', 'python', or 'linux'), "
-        "provide a clear, comprehensive explanation of that topic or entity. "
+        "Answer it directly and completely in natural English. Preserve the requested output format exactly: "
+        "when the user says word-for-word, exact wording, verbatim, or asks for a specific template/layout, "
+        "follow that wording and structure precisely; do not paraphrase, add a preface, or omit requested fields. "
+        "Never invent exact hardware specifications (clock speeds, pixel counts, battery mAh, charging wattage, RAM/storage tiers) "
+        "or unverified statistics; if exact figures are not verified, provide accurate high-level facts without guessing numbers. "
+        "If the user message is a bare, ambiguous 1-2 word term or brand/entity name without a specific question "
+        "(such as 'apple', 'mercury', 'amazon', 'samsung', 'crane', or 'java'), do NOT blindly assume a single meaning; "
+        "ask 'What would you like to know about **<Term>**?' and list a concise bulleted menu of the most likely meanings/topics, "
+        "ending with 'Or are you looking for something else?'. If the bare term is unambiguous and technical "
+        "(such as 'overfitting' or 'backpropagation'), give a clear, concise explanation. "
         "If it asks 'why' or 'how', give the actual reasoning — not just a definition. Resolve "
         "pronouns using prior turns only when the current message has no explicit subject.\n"
         f"CURRENT USER MESSAGE: {message}\n{variation_instruction}"
@@ -1607,10 +1875,17 @@ def _general_answer(message: str, topic: Optional[str], history_ctx: str = "", o
                 "वेब विकास, डेटा विश्लेषण, कृत्रिम बुद्धिमत्ता और ऑटोमेशन में "
                 "किया जाता है।"
             )
+        generic_disambig = _disambiguate_bare_term(message, history_ctx=combined_ctx, allow_generic=True)
+        if generic_disambig:
+            return generic_disambig
         try:
             from backend.web_search import search_web
             search_query = topic or message
-            web_hits = search_web(search_query, limit=3)
+            web_hits = [
+                h for h in (search_web(search_query, limit=5) or [])
+                if "wikipedia.org" not in (h.get("url") or "").lower()
+                and "wikimedia.org" not in (h.get("url") or "").lower()
+            ]
             if web_hits and web_hits[0].get("snippet"):
                 hit = web_hits[0]
                 return f"{hit['snippet']}\n\nSource: {hit['url']}"
@@ -1641,7 +1916,11 @@ def _general_answer(message: str, topic: Optional[str], history_ctx: str = "", o
     try:
         from backend.web_search import search_web
         search_query = topic or message
-        web_hits = search_web(search_query, limit=3)
+        web_hits = [
+            h for h in (search_web(search_query, limit=5) or [])
+            if "wikipedia.org" not in (h.get("url") or "").lower()
+            and "wikimedia.org" not in (h.get("url") or "").lower()
+        ]
         if web_hits and web_hits[0].get("snippet"):
             hit = web_hits[0]
             return f"{hit['snippet']}\n\nSource: {hit['url']}"
@@ -1901,8 +2180,14 @@ def _handle_intent_message_impl(
             day_num = now.day
             year = now.year
             date_str = f"{day_name}, {month_name} {day_num}, {year}"
+            if tz_abbr and f"({tz_abbr})" in tz_label:
+                tz_display = f"{tz_label} ({utc_offset_fmt})"
+            elif tz_abbr and tz_abbr != tz_label:
+                tz_display = f"{tz_label} ({tz_abbr}, {utc_offset_fmt})"
+            else:
+                tz_display = f"{tz_label} ({utc_offset_fmt})"
             resp_text = (
-                f"It's currently {time_str} in {tz_label} ({tz_abbr}, {utc_offset_fmt}), "
+                f"It's currently {time_str} in {tz_display}, "
                 f"{date_str}."
             )
         except Exception as _tz_err:
@@ -1929,6 +2214,31 @@ def _handle_intent_message_impl(
             "projectId": active_project_id,
             "pendingAction": None,
             "lastTopic": sess.get("last_topic"),
+        }
+
+    # High-confidence false-premise traps must be corrected before an LLM can
+    # turn the user's assertion into fabricated supporting details.
+    try:
+        from backend.adversarial_guards import guard_adversarial_request
+        guarded_response = guard_adversarial_request(message)
+    except Exception as guard_err:
+        print(f"[ADVERSARIAL GUARD WARNING]: {guard_err}")
+        guarded_response = None
+    if guarded_response:
+        _best_effort_store("clear_guarded_pending_action", store.clear_pending_action, sid)
+        _best_effort_store("save_guarded_response", store.update_session, sid, {
+            "last_assistant_message": guarded_response,
+            "last_topic": "fact-checking",
+        })
+        return {
+            "intent": "EXPLANATION",
+            "taskType": "verified_correction",
+            "response": guarded_response,
+            "sources": [],
+            "action": "NONE",
+            "projectId": active_project_id,
+            "pendingAction": None,
+            "lastTopic": "fact-checking",
         }
 
     intent = classify_intent(message, active_project_id, sid, payload_pending_action,
@@ -2016,7 +2326,7 @@ def _handle_intent_message_impl(
             "lastTopic": sess.get("last_topic")
         }
 
-    print(f"[INTENT ROUTER] Session: {sid} | Message: '{message}' | Intent: '{intent}' | Pending Action: {sess.get('pending_action')}")
+    print(f"[INTENT ROUTER] intent={intent}")
 
     # RMSNorm is a high-risk derivation with a deterministic numerical
     # verifier.  Handle it before generic explanation routing so punctuation
@@ -2093,6 +2403,10 @@ def _handle_intent_message_impl(
         from backend.project_identity import handle_identity_response
         res_identity = handle_identity_response(message, sess.get("last_topic"))
         resp_text = res_identity["response"]
+        if token_callback and resp_text:
+            for token in re.findall(r"\S+\s*|\s+$", resp_text):
+                token_callback(token)
+                time.sleep(0.012)
         store.clear_pending_action(sid)
         store.update_session(sid, {"last_assistant_message": resp_text, "last_topic": "atlas identity"})
         return {
@@ -2105,47 +2419,113 @@ def _handle_intent_message_impl(
             "lastTopic": "atlas identity"
         }
 
-    # Named entity question. Ask the model for a concise answer first, then
-    # search for source-grounded context if the model cannot identify it.
+    # 1c. SCIENTIFIC_GROUNDING
+    elif intent == "SCIENTIFIC_GROUNDING":
+        sci_res = resolve_scientific_query(message)
+        if sci_res:
+            resp_text = sci_res["response"]
+            if token_callback and resp_text:
+                for token in re.findall(r"\S+\s*|\s+$", resp_text):
+                    token_callback(token)
+                    time.sleep(0.012)
+            store.clear_pending_action(sid)
+            store.update_session(sid, {"last_assistant_message": resp_text, "last_topic": sci_res.get("entity", "scientific propulsion")})
+            return {
+                "intent": intent,
+                "taskType": "scientific_grounding",
+                "scientificCategory": sci_res.get("scientific_category"),
+                "entity": sci_res.get("entity"),
+                "response": resp_text,
+                "action": "NONE",
+                "projectId": active_project_id,
+                "pendingAction": None,
+                "lastTopic": sci_res.get("entity", "scientific propulsion")
+            }
+
+    # Named entity question. Retrieve live multi-source web evidence and synthesize
+    # an up-to-date, source-grounded response with progressive word streaming.
     elif intent == "ENTITY_INFORMATION":
         from backend.intelligence import extract_entity_candidate
-        from backend.web_search import search_web
+        from backend.web_search import clean_snippet, search_web
 
         entity = extract_entity_candidate(message) or message.strip()
         history_ctx = _conversation_context(sid, client_history=conversation_history, owner_session=owner)
         search_results = []
         try:
-            search_results = search_web(f"{entity} biography", limit=5)
+            search_results = search_web(entity, limit=5) or search_web(f"{entity} biography", limit=5)
         except Exception as search_err:
             print(f"[ENTITY SEARCH WARNING]: {search_err}")
 
-        source_context = ""
-        if search_results:
-            source_context = "Retrieved source information (cite only if directly relevant):\n" + "\n".join(
-                f"- {item.get('title')}: {item.get('snippet')} ({item.get('url')})"
-                for item in search_results if item.get("snippet")
-            ) + "\n\n"
+        # Exclude Wikipedia and Wikimedia entirely — use contemporary live sources only
+        effective_sources = [
+            r for r in search_results
+            if "wikipedia.org" not in (r.get("url") or "").lower()
+            and "wikimedia.org" not in (r.get("url") or "").lower()
+        ]
+        # Prefer text/editorial articles over video links (e.g. YouTube) for entity bios
+        non_video_sources = [
+            r for r in effective_sources
+            if not any(v in (r.get("url") or "").lower() for v in ("youtube.com", "youtu.be", "tiktok.com", "vimeo.com"))
+        ]
+        if non_video_sources:
+            effective_sources = non_video_sources
 
-        # A named-person answer must not be an unverified model biography.
-        # When a search result supplies a descriptive snippet, render that
-        # source-grounded text directly; it is both concise and traceable.
-        relevant = [item for item in search_results if item.get("snippet")]
-        if relevant:
-            first = relevant[0]
-            answer = f"{first.get('snippet')}\n\nSource: {first.get('url')}"
-        else:
-            prompt = (
-                f"{history_ctx}{source_context}"
-                "Answer this ordinary entity/person question directly. Identify the "
-                "subject and provide a concise overview. Do not ask for clarification "
-                "merely because the person is not in a local list. Do not invent facts. "
-                "If evidence is insufficient to identify the subject, say so plainly.\n"
-                f"CURRENT USER MESSAGE: {message}"
-            )
-            answer = query_llm(prompt, GENERAL_ASSISTANT_SYSTEM_PROMPT)
-            answer = answer.strip() if answer and answer.strip() else ""
-        if not answer:
-            answer = f"I can't reliably identify {entity} from the information available right now."
+        formatted_sources = []
+        for r in effective_sources:
+            url_str = r.get("url") or ""
+            domain_str = url_str.split("//")[-1].split("/")[0].replace("www.", "") if "//" in url_str else "web"
+            formatted_sources.append({
+                "title": r.get("title") or domain_str,
+                "url": url_str,
+                "domain": domain_str,
+                "snippet": clean_snippet(r.get("snippet") or ""),
+                "date": r.get("date") or r.get("published_date") or None
+            })
+
+        evidence_text = "\n\n".join(
+            f"[{idx}] Source: {item.get('title')}\nURL: {item.get('url')}\nSummary: {item.get('snippet')}"
+            for idx, item in enumerate(formatted_sources, 1)
+        )
+
+        prompt = (
+            f"You are Atlas, an intelligent AI research assistant.\n"
+            f"The user is asking: \"{message}\"\n\n"
+            f"{'Here are verified live web sources retrieved just now:\n' + evidence_text + '\n\n' if evidence_text else ''}"
+            f"Instructions:\n"
+            f"1. Provide a direct, comprehensive, and up-to-date biographical and professional overview of {entity} in fluent Markdown.\n"
+            f"2. Clearly explain their current leadership role, key milestones, background, and notable achievements.\n"
+            f"3. Do not simply copy snippets or truncate sentences; write a cohesive, well-structured response.\n"
+            f"4. If retrieved web sources are provided, cite key facts naturally using clean inline citations like [1], [2].\n"
+            f"5. If evidence is insufficient to identify the subject, state so plainly without hallucinating."
+        )
+
+        answer = None
+        if any_provider_configured():
+            try:
+                answer = query_llm(prompt, GENERAL_ASSISTANT_SYSTEM_PROMPT, on_token=token_callback, timeout=25)
+            except Exception as llm_err:
+                print(f"[ENTITY LLM ERROR]: {llm_err}")
+
+        if not answer or not answer.strip():
+            if formatted_sources:
+                if len(formatted_sources) == 1:
+                    source = formatted_sources[0]
+                    answer = f"{source['snippet']}\n\nSource: {source['url']}"
+                else:
+                    lines = [f"**{entity}** overview:\n"]
+                    for s in formatted_sources[:3]:
+                        lines.append(f"- **[{s['title']}]({s['url']})**: {s['snippet']}")
+                    answer = "\n".join(lines)
+            else:
+                answer = f"I couldn't find verified live information to identify \"{entity}\" right now."
+
+        # If token_callback was provided but query_llm did not stream (e.g. fallback or template),
+        # stream the answer word-by-word so the client gets progressive streaming
+        if token_callback and answer and not getattr(token_callback, "_streamed_any", False):
+            for token in re.findall(r"\S+\s*|\s+$", answer):
+                token_callback(token)
+                time.sleep(0.012)
+
         store.clear_pending_action(sid)
         store.update_session(sid, {"last_assistant_message": answer, "last_topic": entity.lower()})
         return {
@@ -2153,8 +2533,9 @@ def _handle_intent_message_impl(
             "taskType": "entity_information",
             "entity": entity,
             "entityType": "PERSON" if re.match(r"^\s*who\s+", msg_clean) else "ENTITY",
-            "searchUsed": bool(search_results),
-            "sourceCount": len(search_results),
+            "searchUsed": bool(formatted_sources),
+            "sourceCount": len(formatted_sources),
+            "sources": formatted_sources,
             "response": answer,
             "action": "NONE",
             "projectId": active_project_id,
@@ -2291,7 +2672,14 @@ def _handle_intent_message_impl(
             }
 
         history_ctx = _conversation_context(sid, client_history=conversation_history, owner_session=owner)
-        answer = _general_answer(message, topic, history_ctx, on_token=token_callback, variation_instruction=variation_instruction)
+        answer = _general_answer(
+            message,
+            topic,
+            history_ctx,
+            on_token=token_callback,
+            variation_instruction=variation_instruction,
+            last_assistant_message=sess.get("last_assistant_message") or "",
+        )
         # Pronoun follow-up ("why is it useful?") where the canned definition
         # would just be re-pasted: prefer a context-aware LLM answer about the
         # recent topic. Skipped when a real knowledge answer already fits.
@@ -2618,6 +3006,12 @@ def _handle_intent_message_impl(
                 except Exception as exc:
                     print(f"[WEB SEARCH LLM ERROR] {exc}")
 
+            if resp_text and formatted_sources and "Source:" not in resp_text and "Sources:" not in resp_text and "[1]" in resp_text:
+                ref_lines = ["\n\n### Sources"]
+                for i, r in enumerate(formatted_sources[:3], 1):
+                    ref_lines.append(f"[{i}] [{r['title']}]({r['url']})")
+                resp_text += "\n".join(ref_lines)
+
             if not resp_text:
                 lines = [f"Here are the most relevant findings for **{query}**:\n"]
                 for i, r in enumerate(formatted_sources, 1):
@@ -2766,7 +3160,9 @@ def _handle_intent_message_impl(
             answer = query_llm(
                 f"Writing request: {message}",
                 "You are a skilled writing assistant. Produce exactly what was asked, "
-                "well-structured and on-topic.",
+                "well-structured and on-topic. Preserve requested wording, templates, "
+                "and layouts exactly. When asked for word-for-word or verbatim output, "
+                "do not paraphrase, add a preface, or omit any requested text or fields.",
                 on_token=token_callback,
             )
             resp_text = answer.strip() if (answer and answer.strip()) else (
@@ -3123,7 +3519,10 @@ def _handle_intent_message_impl(
                         "You are Atlas, an intelligent research assistant.\n"
                         "Explain the user's document in simple, clear, and direct everyday language.\n"
                         "Do not turn this into a formal technical report. Do not use generic phrases or robotic openers like 'Based on the provided document evidence...'.\n"
-                        "Directly explain the document's purpose, key details, and how to use it.\n\n"
+                        "CRITICAL GROUNDING RULES:\n"
+                        "1. Base your answer strictly on the provided DOCUMENT EVIDENCE below. Do NOT invent facts, numbers, dates, or citations.\n"
+                        "2. If the user asks for a specific fact, budget, date, person, or metric that is NOT mentioned in the document evidence, state clearly and honestly that the provided document does not contain that information.\n"
+                        "3. Never guess or hallucinate absent information.\n\n"
                         "--- DOCUMENT EVIDENCE ---\n"
                         + context_text
                     )
@@ -3160,7 +3559,14 @@ def _handle_intent_message_impl(
                         evidence_lower = combined_chunk_text.lower()
 
                         missing_terms = [t for t in q_terms if not _stem_match(t, evidence_lower)]
-                        if missing_terms and len(missing_terms) == len(q_terms) and len(q_terms) >= 1 and not is_what_is_this:
+                        critical_absent_attrs = {"budget", "cost", "annual", "salary", "revenue", "price", "code", "date", "name", "names", "astronaut", "astronauts", "crew", "leader", "founder", "password", "pin", "phone"}
+                        has_missing_attribute = any(attr in missing_terms for attr in critical_absent_attrs)
+                        # With document QA, a missing requested attribute must
+                        # trigger an explicit absence answer even when the
+                        # question repeats several words present in the file.
+                        is_mostly_missing = (len(missing_terms) / len(q_terms) >= 0.5) if q_terms else False
+
+                        if (len(missing_terms) == len(q_terms) or has_missing_attribute or is_mostly_missing) and len(q_terms) >= 1 and not is_what_is_this:
                             src_names = ", ".join(sorted(set(c.get("source", "document") for c in rag_res["chunks"])))
                             resp_text = f"The provided document ({src_names}) does not contain information regarding: '{message}'."
                         else:

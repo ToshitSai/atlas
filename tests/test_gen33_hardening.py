@@ -301,14 +301,10 @@ def test_group_d_database_diagnostics_and_health_endpoints(client):
     assert "ready" in r_data
     assert "databaseType" in r_data
 
-    # 3. /api/diagnostics
+    # Detailed provider/storage diagnostics contain internal configuration and
+    # are available only to operators with the HEALTH_TOKEN.
     res_d = client.get("/api/diagnostics")
-    assert res_d.status_code == 200
-    d_data = res_d.json()
-    assert d_data["status"] == "ok"
-    assert "subsystems" in d_data
-    assert "database" in d_data["subsystems"]
-    assert "ragEngine" in d_data["subsystems"]
+    assert res_d.status_code == 404
 
 
 def test_group_d_truthful_durability_metadata():

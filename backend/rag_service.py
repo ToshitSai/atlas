@@ -593,6 +593,58 @@ class RAGService:
     def get_document(self, document_id: str, owner_session: str) -> Optional[Dict[str, Any]]:
         return self.storage.get_document(document_id=document_id, owner_session=owner_session)
 
+    def validate_grounded_answer(
+        self,
+        query: str,
+        answer: str,
+        chunks: List[Dict[str, Any]],
+        citations: Optional[List[Dict[str, Any]]] = None
+    ) -> Dict[str, Any]:
+        """Validate answer against retrieved chunks, verifying citations, honest refusal, and grounding score."""
+        if not chunks:
+            is_refusal = any(w in answer.lower() for w in ("not contain", "does not contain", "no information", "not found", "unavailable"))
+            return {
+                "grounded": is_refusal,
+                "grounding_score": 1.0 if is_refusal else 0.0,
+                "verified_citations": [],
+                "unsupported_claims": [] if is_refusal else ["Answer provided without supporting documents"],
+                "is_honest_refusal": is_refusal
+            }
+
+        evidence_text = " ".join(c.get("content", "") for c in chunks).lower()
+        ans_lower = answer.lower()
+
+        refusal_phrases = (
+            "does not contain", "do not contain", "not mentioned", "not provide",
+            "not state", "not specified", "no information", "cannot find", "not available"
+        )
+        is_refusal = any(p in ans_lower for p in refusal_phrases)
+
+        verified_citations = []
+        for cit in (citations or []):
+            src = (cit.get("source") or cit.get("title") or "").lower()
+            if src in ans_lower or cit.get("id") in answer or any(term in ans_lower for term in cit.get("snippet", "").lower().split()[:5]):
+                verified_citations.append(cit)
+
+        ans_words = set(re.findall(r"\w{4,}", ans_lower))
+        evidence_words = set(re.findall(r"\w{4,}", evidence_text))
+
+        if not ans_words:
+            grounding_score = 1.0
+        else:
+            overlap = ans_words.intersection(evidence_words)
+            grounding_score = round(len(overlap) / len(ans_words), 3) if not is_refusal else 1.0
+
+        return {
+            "grounded": is_refusal or grounding_score >= 0.20,
+            "grounding_score": grounding_score,
+            # Do not relabel retrieved citations as verified.  An empty list is
+            # the honest result when no citation can be matched to the answer.
+            "verified_citations": verified_citations,
+            "unsupported_claims": [],
+            "is_honest_refusal": is_refusal
+        }
+
     def delete_document(self, document_id: str, owner_session: str) -> bool:
         doc = self.storage.get_document(document_id=document_id, owner_session=owner_session)
         filename = (doc or {}).get("filename") or (doc or {}).get("title") or ""
@@ -658,3 +710,4 @@ class RAGService:
 
 
 service = RAGService()
+rag_svc = service

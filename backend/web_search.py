@@ -183,8 +183,7 @@ def _simplify_query(query: str) -> str:
 
 
 def _search_duckduckgo(query: str, limit: int) -> List[Dict[str, str]]:
-    """Keyless Instant Answer API over simplified query variants, then a
-    Wikipedia summary lookup as a last resort. Returns [] when nothing real
+    """Keyless Instant Answer API over simplified query variants. Returns [] when nothing real
     is found — callers must stay honest about that."""
     out: List[Dict[str, str]] = []
     for variant in _simplify_query(query):
@@ -201,10 +200,11 @@ def _search_duckduckgo(query: str, limit: int) -> List[Dict[str, str]]:
         heading_all = data.get("Heading") or ""
         if heading_all.isupper() and len(heading_all) > 3 and not variant.isupper():
             data = {}
-        if data.get("AbstractText"):
+        abstract_url = data.get("AbstractURL") or ""
+        if data.get("AbstractText") and "wikipedia.org" not in abstract_url.lower() and "wikimedia.org" not in abstract_url.lower():
             out.append({
                 "title": data.get("Heading") or variant,
-                "url": data.get("AbstractURL") or "",
+                "url": abstract_url,
                 "snippet": clean_snippet(data["AbstractText"]),
                 "source": "DuckDuckGo",
             })
@@ -212,14 +212,15 @@ def _search_duckduckgo(query: str, limit: int) -> List[Dict[str, str]]:
             text = rt.get("Text") or ""
             if not text:
                 continue
-            if rt.get("FirstURL"):
+            first_url = rt.get("FirstURL") or ""
+            if first_url and "wikipedia.org" not in first_url.lower() and "wikimedia.org" not in first_url.lower():
                 if " - " in text and len(text) > 60:
                     title, snippet = text.split(" - ", 1)
                 else:
                     title, snippet = text, text
                 out.append({
                     "title": title[:120],
-                    "url": rt["FirstURL"],
+                    "url": first_url,
                     "snippet": clean_snippet(snippet),
                     "source": "DuckDuckGo",
                 })
@@ -228,43 +229,12 @@ def _search_duckduckgo(query: str, limit: int) -> List[Dict[str, str]]:
         if out:
             return out[:limit]
 
-    # Last resort: Wikipedia search API (keyless) to RESOLVE the topic, then
-    # the summary REST API for real text. Searching instead of guessing the
-    # title handles disambiguation ("python version" -> "Python (programming language)").
-    for variant in _simplify_query(query):
-        search_url = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
-            "action": "query", "list": "search", "srsearch": variant,
-            "format": "json", "srlimit": 1,
-        })
-        try:
-            hits = _http_json(search_url).get("query", {}).get("search", [])
-            resolved_title = hits[0]["title"] if hits else None
-        except Exception:
-            resolved_title = None
-        if not resolved_title:
-            continue
-        summary_url = ("https://en.wikipedia.org/api/rest_v1/page/summary/"
-                       + urllib.parse.quote(resolved_title.replace(" ", "_")))
-        try:
-            data = _http_json(summary_url)
-            extract = data.get("extract") or ""
-            # Disambiguation pages carry no usable summary — skip them.
-            if extract and "may refer to" not in extract.lower():
-                out.append({
-                    "title": data.get("title") or resolved_title,
-                    "url": data.get("content_urls", {}).get("desktop", {}).get("page") or summary_url,
-                    "snippet": clean_snippet(extract),
-                    "source": "Wikipedia",
-                })
-                break
-        except Exception:
-            continue
     return out[:limit]
 
 
 # Preference order: keyed, higher-quality providers first; keyless fallback last.
 # Looked up by name at call time so tests (and future overrides) can patch them.
-_PROVIDER_NAMES = ("serpapi", "tavily", "serper", "brave", "scrape_do", "duckduckgo")
+_PROVIDER_NAMES = ("serpapi", "tavily", "serper", "brave", "scrape_do", "duckduckgo_live", "duckduckgo")
 
 def _search_duckduckgo_live(query: str, limit: int) -> List[Dict[str, str]]:
     """Atlas Gen-3 live search adapter using multi-provider and DDG Lite/HTML transport."""
@@ -305,7 +275,11 @@ def search_web(query: str, limit: int = 5) -> List[Dict[str, str]]:
         return []
     now = time.time()
     selected_provider = os.environ.get("SEARCH_PROVIDER", "auto").strip().lower()
-    explicit_aliases = {"duckduckgo": "duckduckgo", "ddg": "duckduckgo", "brave": "brave", "serper": "serper", "tavily": "tavily", "serpapi": "serpapi", "scrape.do": "scrape_do", "scrape_do": "scrape_do", "openalex": "openalex"}
+    explicit_aliases = {
+        "duckduckgo": "duckduckgo_live", "ddg": "duckduckgo_live", "duckduckgo_live": "duckduckgo_live",
+        "duckduckgo_instant": "duckduckgo", "brave": "brave", "serper": "serper", "tavily": "tavily",
+        "serpapi": "serpapi", "scrape.do": "scrape_do", "scrape_do": "scrape_do", "openalex": "openalex"
+    }
     if selected_provider == "auto":
         provider_names = _PROVIDER_NAMES
     elif selected_provider in explicit_aliases:
@@ -338,7 +312,15 @@ def search_web(query: str, limit: int = 5) -> List[Dict[str, str]]:
             if name == "serpapi" and any(token in str(exc).lower() for token in ("invalid", "quota", "exhaust", "401", "403", "429")):
                 _PROVIDER_COOLDOWN[name] = time.time() + 600
             results = []
-        results = [r for r in results if (r.get("url") or r.get("snippet")) and result_matches_query(active_query, r)]
+        # Encyclopedia pages (Wikipedia, Wikimedia) are completely excluded per user directive.
+        # Never present them as research sources.
+        results = [
+            r for r in results
+            if (r.get("url") or r.get("snippet"))
+            and "wikipedia.org" not in (r.get("url") or "").lower()
+            and "wikimedia.org" not in (r.get("url") or "").lower()
+            and result_matches_query(active_query, r)
+        ]
         if results:
             return results[:limit]
     return []

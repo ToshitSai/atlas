@@ -14,6 +14,7 @@ export default function ResponseActions({
   onToggleSources,
   onToggleActivities,
   isDeepResearch = false,
+  time = '',
 }) {
   const [copied, setCopied] = useState(false);
   const [feedback, setFeedback] = useState(null); // 'helpful' | 'unhelpful' | null
@@ -121,6 +122,13 @@ export default function ResponseActions({
           <path d="M10 15v4a3 3 0 003 3l4-9V2H5.72a2 2 0 00-2 1.7l-1.38 9a2 2 0 002 2.3zm7-13h3a2 2 0 012 2v7a2 2 0 01-2 2h-3" />
         </svg>
       </button>
+
+      {/* Small Time Indicator After Output */}
+      {time && (
+        <span className="text-[11px] font-mono text-[var(--text-muted)] opacity-75 select-none tracking-tight ml-2 self-center">
+          {time}
+        </span>
+      )}
 
       {/* Export Report (if deep research or long response) */}
       {(isDeepResearch || text.length > 500) && (

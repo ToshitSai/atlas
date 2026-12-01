@@ -29,7 +29,7 @@ _SYNTH_SYSTEM_PROMPT = (
 
 _FILLER_ABSTRACT_PREFIXES = ("research paper on", "academic research indexed")
 _TRUSTED_SOURCE_HOSTS = (
-    "wikipedia.org", "britannica.com", "arxiv.org", "pubmed.ncbi.nlm.nih.gov", "nih.gov",
+    "britannica.com", "arxiv.org", "pubmed.ncbi.nlm.nih.gov", "nih.gov",
     "who.int", "worldbank.org", "oecd.org", "un.org", "kaggle.com", "huggingface.co",
     "archive.ics.uci.edu", "doi.org", "semanticscholar.org", "openalex.org", "acm.org",
     "ieee.org", "nature.com", "science.org", "reuters.com", "apnews.com", "bbc.com",
