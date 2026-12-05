@@ -928,7 +928,7 @@ class ResearchStore:
         }
 
     def _kv_load_users(self) -> Dict[str, Dict[str, Any]]:
-        if self.repo is not None and self._db_healthy:
+        if self.repo is not None:
             try:
                 row = self.repo._query_one(
                     "SELECT value FROM kv_store WHERE namespace = %s AND key = %s",
@@ -946,7 +946,7 @@ class ResearchStore:
     def _kv_save_users(self, users: Dict[str, Dict[str, Any]]) -> None:
         self.data["users"] = users
         self.save()
-        if self.repo is not None and self._db_healthy:
+        if self.repo is not None:
             try:
                 payload = json.dumps(users)
                 self.repo._execute(
@@ -1009,7 +1009,7 @@ class ResearchStore:
             record = users.get(user_id)
             if record:
                 return self._public_user(record)
-            if self.repo is not None and self._db_healthy:
+            if self.repo is not None:
                 try:
                     row = self.repo._query_one(
                         "SELECT external_id, email, name, created_at FROM users WHERE external_id = %s",
