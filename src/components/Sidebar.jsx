@@ -820,17 +820,6 @@ export default function Sidebar(props) {
                   >
                     {userDisplayName}
                   </div>
-                  <div
-                    style={{
-                      fontSize: 10.5,
-                      color: TOKENS.ink3,
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                    }}
-                  >
-                    {userEmail}
-                  </div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
                   <button

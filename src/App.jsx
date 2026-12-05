@@ -19,6 +19,7 @@ import { getDynamicGreeting, ROTATING_PLACEHOLDERS } from './utils/greeting';
 import {
   fetchHealth,
   fetchSettings,
+  updateSettings,
   fetchConversations,
   fetchConversationMessages,
   deleteConversation,
@@ -374,6 +375,34 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
   const handleRenameUser = async (newName) => {
     const res = await updateDisplayName(newName);
     if (res?.user) setCurrentUser(res.user);
+  };
+
+  const handleSaveSettings = async (patch) => {
+    const res = await updateSettings(patch);
+    if (res?.settings) {
+      setSysSettings((prev) => ({ ...prev, ...res.settings }));
+    }
+    if (typeof patch?.llmProvider === 'string') {
+      try { localStorage.setItem('atlas-model', patch.llmProvider); } catch {}
+    }
+  };
+
+  const handleExportHistory = async () => {
+    const exported = [];
+    for (const item of historyItems) {
+      const cid = item.conversationId || item.id;
+      const msgs = await fetchConversationMessages(cid);
+      exported.push({ ...item, messages: Array.isArray(msgs) ? msgs : [] });
+    }
+    const blob = new Blob([JSON.stringify(exported, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `atlas-history-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   };
 
   const handleDeleteConversation = async (id) => {
@@ -1032,9 +1061,23 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
           isOpen={isSettingsOpen}
           onClose={() => setIsSettingsOpen(false)}
           settings={sysSettings}
+          onSaveSettings={handleSaveSettings}
+          theme={theme}
+          onSetTheme={setTheme}
           currentUser={currentUser}
           onRenameUser={handleRenameUser}
           onSignOut={handleSignOutAccount}
+          onOpenAuth={(mode) => {
+            if (onNavigateAuth) {
+              onNavigateAuth(mode || 'signin');
+              return;
+            }
+            setAuthModalMode(mode || 'signin');
+            setAuthModalOpen(true);
+          }}
+          historyItems={historyItems}
+          onExportHistory={handleExportHistory}
+          onClearLocalCache={clearLocalHistory}
         />
         <AuthModal
           isOpen={authModalOpen}
@@ -1225,9 +1268,23 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         settings={sysSettings}
+        onSaveSettings={handleSaveSettings}
+        theme={theme}
+        onSetTheme={setTheme}
         currentUser={currentUser}
         onRenameUser={handleRenameUser}
         onSignOut={handleSignOutAccount}
+        onOpenAuth={(mode) => {
+          if (onNavigateAuth) {
+            onNavigateAuth(mode || 'signin');
+            return;
+          }
+          setAuthModalMode(mode || 'signin');
+          setAuthModalOpen(true);
+        }}
+        historyItems={historyItems}
+        onExportHistory={handleExportHistory}
+        onClearLocalCache={clearLocalHistory}
       />
 
       <AuthModal
