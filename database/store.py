@@ -933,15 +933,18 @@ class ResearchStore:
         if self.repo is not None and self._db_healthy:
             try:
                 with self.repo.db.connection() as conn:
-                    cur = conn.execute("SELECT value FROM kv_store WHERE key = %s", ("atlas_auth_users",))
+                    cur = conn.execute(
+                        "SELECT value FROM kv_store WHERE namespace = %s AND key = %s",
+                        ("auth", "atlas_auth_users"),
+                    )
                     row = cur.fetchone()
                     if row:
                         val = row[0] if isinstance(row, (list, tuple)) else row.get("value")
                         data = json.loads(val) if isinstance(val, str) else val
                         if isinstance(data, dict):
                             return data
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"[AUTH KV LOAD WARNING] error_type={type(e).__name__}")
         return dict(self.data.get("users") or {})
 
     def _kv_save_users(self, users: Dict[str, Dict[str, Any]]) -> None:
@@ -952,13 +955,13 @@ class ResearchStore:
                 payload = json.dumps(users)
                 with self.repo.db.connection() as conn:
                     conn.execute(
-                        "INSERT INTO kv_store (key, value) VALUES (%s, %s) "
-                        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-                        ("atlas_auth_users", payload),
+                        "INSERT INTO kv_store (namespace, key, value) VALUES (%s, %s, %s::jsonb) "
+                        "ON CONFLICT (namespace, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+                        ("auth", "atlas_auth_users", payload),
                     )
                     conn.commit()
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"[AUTH KV SAVE WARNING] error_type={type(e).__name__}")
 
     def create_user_account(self, email: str, password: str, display_name: str = "") -> Dict[str, Any]:
         norm_email = str(email or "").strip().lower()
@@ -1010,7 +1013,34 @@ class ResearchStore:
         with self.lock:
             users = self._kv_load_users()
             record = users.get(user_id)
-            return self._public_user(record) if record else None
+            if record:
+                return self._public_user(record)
+            if self.repo is not None and self._db_healthy:
+                try:
+                    with self.repo.db.connection() as conn:
+                        cur = conn.execute(
+                            "SELECT external_id, email, name, created_at FROM users WHERE external_id = %s",
+                            (user_id,),
+                        )
+                        row = cur.fetchone()
+                        if row:
+                            ext_id = row[0] if isinstance(row, (list, tuple)) else row.get("external_id")
+                            email = row[1] if isinstance(row, (list, tuple)) else row.get("email")
+                            name = row[2] if isinstance(row, (list, tuple)) else row.get("name")
+                            created = row[3] if isinstance(row, (list, tuple)) else row.get("created_at")
+                            recovered = {
+                                "id": ext_id or user_id,
+                                "email": email or "",
+                                "displayName": name or (email.split("@")[0] if email else "Researcher"),
+                                "authProvider": "google" if not email else "oauth",
+                                "createdAt": created.isoformat() if hasattr(created, "isoformat") else created,
+                            }
+                            users[user_id] = recovered
+                            self._kv_save_users(users)
+                            return self._public_user(recovered)
+                except Exception as e:
+                    print(f"[AUTH USER FALLBACK WARNING] error_type={type(e).__name__}")
+            return None
 
     def upsert_oauth_user(
         self,

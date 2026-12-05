@@ -432,3 +432,48 @@ def test_google_oauth_flow_persists_user_and_allows_rename(monkeypatch):
     assert r_ren.status_code == 200
     assert r_ren.json()["user"]["displayName"] == "Dr. Google Researcher"
     assert client.get("/api/auth/me").json()["user"]["displayName"] == "Dr. Google Researcher"
+
+
+def test_kv_auth_persistence_uses_namespace_and_key():
+    import threading
+    from unittest.mock import MagicMock
+    from database.store import ResearchStore
+
+    fake_store = ResearchStore.__new__(ResearchStore)
+    fake_store.lock = threading.RLock()
+    fake_store.data = {"users": {}}
+    fake_store.filepath = None
+    fake_store._db_healthy = True
+    fake_store.save = MagicMock()
+
+    executed = []
+
+    class _FakeConn:
+        def execute(self, sql, params=()):
+            executed.append((sql, params))
+            cur = MagicMock()
+            cur.fetchone.return_value = ('{"usr-123": {"id": "usr-123", "email": "a@b.com", "displayName": "Alice"}}',)
+            return cur
+
+        def commit(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    fake_store.repo = MagicMock()
+    fake_store.repo.db.connection.return_value = _FakeConn()
+
+    fake_store._kv_save_users({"usr-123": {"id": "usr-123", "email": "a@b.com", "displayName": "Alice"}})
+    save_sql, save_params = executed[0]
+    assert "namespace" in save_sql and "ON CONFLICT (namespace, key)" in save_sql
+    assert save_params[0] == "auth" and save_params[1] == "atlas_auth_users"
+
+    loaded = fake_store._kv_load_users()
+    load_sql, load_params = executed[1]
+    assert "WHERE namespace = %s AND key = %s" in load_sql
+    assert load_params == ("auth", "atlas_auth_users")
+    assert loaded["usr-123"]["displayName"] == "Alice"
