@@ -14,18 +14,27 @@ DEFAULT_IDENTITY = {
         "type": "AI Research Intelligence Assistant",
         "description": "Atlas AI is an advanced AI research intelligence and orchestration assistant designed for scientific planning, deep research, reasoning, document analysis, and autonomous experimentation.",
         "purpose": "Research assistance, reasoning, information retrieval, document analysis, experimentation support, and AI-powered knowledge management.",
-        "website": "https://github.com/ToshitSai/atlas",
+        "website": "https://toshit-portfolio.vercel.app/",
         "github": "https://github.com/ToshitSai/atlas",
         "creator": {
             "name": "Toshit Sai Galam",
-            "role": "Founder / Creator",
-            "education": "B.Tech CSE (AI/ML)",
-            "focus": "Artificial intelligence, machine learning, autonomous agent architectures, and LLM fine-tuning",
-            "bio": "Toshit Sai Galam is a B.Tech Computer Science student specializing in Artificial Intelligence and Machine Learning. He is the founder and creator of Atlas AI, developing it as an autonomous AI research intelligence assistant.",
-            "projects": ["Atlas AI"],
-            "website": "https://github.com/ToshitSai/atlas",
+            "role": "Founder / AI Product Developer",
+            "education": "B.Tech in Artificial Intelligence & Machine Learning (AIML) at NxtWave Institute of Advanced Technologies (NIAT) | Chaitanya Deemed University, Hyderabad (2025 – 2029 Expected)",
+            "focus": "Generative AI, Prompt Engineering, LLMs, AI Workflow Automation, and Full-Stack AI Product Development",
+            "bio": "Toshit Sai Galam is an AI Product Developer and B.Tech CS (AI & ML) student in Hyderabad, India who builds and deploys LLM-powered web applications using the Claude API, OpenAI API, Gemini API, and Groq.",
+            "projects": [
+                "Atlas AI",
+                "Idea Launch AI (Startup Idea Validator)",
+                "HireScope AI (AI Resume & Portfolio Analyzer)",
+                "CourseForge AI (AI Course Generator)",
+                "Greetly (AI Personalized Message Generator)"
+            ],
+            "skills": "JavaScript, Python, HTML5, CSS3; React, Vite, Tailwind CSS, FastAPI, Flask, Supabase, MySQL; Claude API, OpenAI API, Gemini API, Groq",
+            "certifications": "Anthropic (11 courses) and OpenAI Academy (3 courses)",
+            "portfolio": "https://toshit-portfolio.vercel.app/",
+            "website": "https://toshit-portfolio.vercel.app/",
             "github": "https://github.com/ToshitSai",
-            "linkedin": ""
+            "linkedin": "https://linkedin.com/in/toshit-sai-galam"
         }
     }
 }
@@ -48,7 +57,10 @@ def load_project_identity() -> Dict[str, Any]:
 def get_public_creator_profile() -> Dict[str, Any]:
     """Returns ONLY public, sanitized creator profile fields. Never exposes private data."""
     raw = load_project_identity().get("project", {}).get("creator", {})
-    allowed_keys = {"name", "role", "education", "focus", "bio", "projects", "website", "github", "linkedin"}
+    allowed_keys = {
+        "name", "role", "education", "focus", "bio", "projects",
+        "skills", "certifications", "portfolio", "website", "github", "linkedin"
+    }
     return {k: raw[k] for k in allowed_keys if k in raw}
 
 
@@ -334,11 +346,19 @@ def handle_identity_response(message: str, last_topic: Optional[str] = None) -> 
     creator = info["creator"]
 
     if sub_type == "CREATOR":
+        portfolio_url = creator.get("portfolio") or creator.get("website") or "https://toshit-portfolio.vercel.app/"
+        projects_list = ", ".join(creator.get("projects") or ["Atlas AI"])
         response_text = (
-            f"**{info['name']}** was created and developed by **{creator['name']}**.\n\n"
-            f"Toshit is a {creator['education']} student specializing in Artificial Intelligence and Machine Learning "
-            f"and is developing {info['name']} as an AI research intelligence assistant with autonomous reasoning, "
-            f"document analysis, and multi-model orchestration capabilities."
+            f"**{info['name']}** was founded and built by **{creator['name']}**.\n\n"
+            f"- **Portfolio:** [{portfolio_url}]({portfolio_url})\n"
+            f"- **GitHub:** [{creator.get('github', 'https://github.com/ToshitSai')}]({creator.get('github', 'https://github.com/ToshitSai')})\n"
+            f"- **LinkedIn:** [{creator.get('linkedin', 'https://linkedin.com/in/toshit-sai-galam')}]({creator.get('linkedin', 'https://linkedin.com/in/toshit-sai-galam')})\n\n"
+            f"**Resume Summary**\n"
+            f"- **Role:** {creator.get('role', 'AI Product Developer')}\n"
+            f"- **Education:** {creator.get('education', 'B.Tech CS (AI & ML)')}\n"
+            f"- **Projects:** {projects_list}\n"
+            f"- **Technical Skills:** {creator.get('skills', 'JavaScript, Python, React, FastAPI, Claude API, OpenAI API, Gemini API, Groq')}\n"
+            f"- **Certifications:** {creator.get('certifications', 'Anthropic (11 courses), OpenAI Academy (3 courses)')}"
         )
 
     elif sub_type == "APP_VS_MODEL":
@@ -358,10 +378,12 @@ def handle_identity_response(message: str, last_topic: Optional[str] = None) -> 
 
     elif sub_type == "CREATOR_PROJECTS":
         projects_list = ", ".join(creator.get("projects", [info['name']]))
-        github_link = f" (GitHub: {creator['github']})" if creator.get("github") else ""
+        portfolio_url = creator.get("portfolio") or creator.get("website") or "https://toshit-portfolio.vercel.app/"
+        github_link = f" · GitHub: {creator['github']}" if creator.get("github") else ""
         response_text = (
             f"**{creator['name']}** is the founder and lead developer of **{info['name']}**.\n\n"
-            f"Key Projects: {projects_list}{github_link}."
+            f"**Key Projects:** {projects_list}.\n\n"
+            f"**Portfolio:** [{portfolio_url}]({portfolio_url}){github_link}"
         )
 
     elif sub_type == "PROJECT_INFO":

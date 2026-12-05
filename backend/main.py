@@ -1798,28 +1798,15 @@ async def chat_stream_endpoint(payload: dict, request: Request):
             answer_text = result.get("response") or result.get("report") or ""
             if not result_box.get("token_streamed"):
                 # Deterministic answers use the same transport contract as
-                # provider answers. Keep chunks at word boundaries so the
-                # client never has to reconstruct broken words or markdown
-                # punctuation, while still producing multiple frames for a
-                # short answer whenever there is more than one character.
+                # provider answers. Emit one word/lexical token per frame so the
+                # client renders smoothly word-by-word without coalescing.
                 chunks = re.findall(r"\S+\s*|\s+$", str(answer_text))
-                if len(chunks) > 1:
-                    grouped = []
-                    current = ""
-                    for chunk in chunks:
-                        if current and len(current) + len(chunk) > 32:
-                            grouped.append(current)
-                            current = ""
-                        current += chunk
-                    if current:
-                        grouped.append(current)
-                    chunks = grouped
-                elif len(answer_text) > 1:
+                if len(chunks) <= 1 and len(answer_text) > 1:
                     midpoint = max(1, len(answer_text) // 2)
                     chunks = [answer_text[:midpoint], answer_text[midpoint:]]
                 for chunk in chunks:
                     yield f"event: answer_delta\ndata: {json.dumps({'text': chunk, 'timestamp': int(time.time() * 1000)})}\n\n"
-                    await asyncio.sleep(0.015)
+                    await asyncio.sleep(0.025)
             if result_box.get("token_streamed") and delivered_text != str(answer_text):
                 # A provider adapter may return a normalized final answer that
                 # differs from the order of partial callbacks. Do not append a
@@ -2047,8 +2034,10 @@ def _issue_session_cookies(response: Response, request: Request, sid: str) -> No
 
 
 @app.get("/api/auth/me")
-def auth_me(request: Request):
+def auth_me(request: Request, response: Response):
     """Return the currently signed-in user profile, or authenticated=False for anonymous sessions."""
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
     user = store.get_user_account(getattr(request.state, "anon_id", ""))
     return {"authenticated": bool(user), "user": user}
 

@@ -826,6 +826,21 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
         }
       }
     } catch (err) {
+      if (err?.status === 401 || String(err?.message || '').toLowerCase().includes('please sign in')) {
+        setCurrentUser(null);
+        pendingChatRequestRef.current = { queryText, rawOptions: onSuccess, actualOptions };
+        setConversationTurns((prev) => prev.filter((turn) => turn.id !== turnId));
+        setSessionState('IDLE');
+        setErrorFeedback(null);
+        if (onNavigateAuth) {
+          onNavigateAuth('signin');
+        } else {
+          setAuthPromptReason('Your session expired. Please sign in again to continue.');
+          setAuthModalMode('signin');
+          setAuthModalOpen(true);
+        }
+        return;
+      }
       if (err?.name === 'AbortError' || requestController.signal.aborted) {
         setConversationTurns((prev) => prev.map((turn) => turn.id === turnId ? { ...turn, isLoading: false, stopped: true } : turn));
         setErrorFeedback('Stopped');

@@ -929,33 +929,47 @@ class ResearchStore:
 
     def _kv_load_users(self) -> Dict[str, Dict[str, Any]]:
         if self.repo is not None:
-            try:
-                row = self.repo._query_one(
-                    "SELECT value FROM kv_store WHERE namespace = %s AND key = %s",
-                    ("auth", "atlas_auth_users"),
-                )
-                if row:
-                    val = row[0] if isinstance(row, (list, tuple)) else row.get("value")
-                    data = json.loads(val) if isinstance(val, str) else val
-                    if isinstance(data, dict):
-                        return data
-            except Exception as e:
-                print(f"[AUTH KV LOAD WARNING] error_type={type(e).__name__}")
+            for attempt in range(2):
+                try:
+                    row = self.repo._query_one(
+                        "SELECT value FROM kv_store WHERE namespace = %s AND key = %s",
+                        ("auth", "atlas_auth_users"),
+                    )
+                    if row:
+                        val = row[0] if isinstance(row, (list, tuple)) else row.get("value")
+                        data = json.loads(val) if isinstance(val, str) else val
+                        if isinstance(data, dict):
+                            return data
+                    break
+                except Exception as e:
+                    print(f"[AUTH KV LOAD WARNING] attempt={attempt + 1} error_type={type(e).__name__}")
+                    if attempt == 0 and hasattr(self.repo, "close"):
+                        try:
+                            self.repo.close()
+                        except Exception:
+                            pass
         return dict(self.data.get("users") or {})
 
     def _kv_save_users(self, users: Dict[str, Dict[str, Any]]) -> None:
         self.data["users"] = users
         self.save()
         if self.repo is not None:
-            try:
-                payload = json.dumps(users)
-                self.repo._execute(
-                    "INSERT INTO kv_store (namespace, key, value) VALUES (%s, %s, %s::jsonb) "
-                    "ON CONFLICT (namespace, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
-                    ("auth", "atlas_auth_users", payload),
-                )
-            except Exception as e:
-                print(f"[AUTH KV SAVE WARNING] error_type={type(e).__name__}")
+            payload = json.dumps(users)
+            for attempt in range(2):
+                try:
+                    self.repo._execute(
+                        "INSERT INTO kv_store (namespace, key, value) VALUES (%s, %s, %s::jsonb) "
+                        "ON CONFLICT (namespace, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+                        ("auth", "atlas_auth_users", payload),
+                    )
+                    break
+                except Exception as e:
+                    print(f"[AUTH KV SAVE WARNING] attempt={attempt + 1} error_type={type(e).__name__}")
+                    if attempt == 0 and hasattr(self.repo, "close"):
+                        try:
+                            self.repo.close()
+                        except Exception:
+                            pass
 
     def create_user_account(self, email: str, password: str, display_name: str = "") -> Dict[str, Any]:
         norm_email = str(email or "").strip().lower()

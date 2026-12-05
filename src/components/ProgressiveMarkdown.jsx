@@ -32,40 +32,41 @@ export default function ProgressiveMarkdown({ content = '', streaming = false, o
       return undefined;
     }
     if (!safeContent.startsWith(visibleRef.current)) {
-      queueRef.current = '';
-      visibleRef.current = safeContent;
-      setVisible(safeContent);
-      return undefined;
+      // Preserve as much already-revealed prefix as possible on reset/normalization
+      // instead of snapping the entire message at once.
+      let commonLen = 0;
+      const maxLen = Math.min(safeContent.length, visibleRef.current.length);
+      while (commonLen < maxLen && safeContent[commonLen] === visibleRef.current[commonLen]) {
+        commonLen += 1;
+      }
+      visibleRef.current = safeContent.slice(0, commonLen);
+      setVisible(visibleRef.current);
     }
     queueRef.current = safeContent.slice(visibleRef.current.length);
     const tick = (now) => {
       const backlog = queueRef.current.length;
       if (backlog) {
-        // Reveal complete lexical units rather than arbitrary characters.
-        // Provider deltas may split a word, so the queue waits for whitespace
-        // when available and otherwise holds the incomplete fragment until the
-        // next delta. The final fragment is flushed by the non-streaming pass.
-        const elapsed = lastRef.current ? now - lastRef.current : 16;
-        const wordsPerFrame = elapsed > 32 ? 2 : 1;
-        let next = '';
-        let remaining = queueRef.current;
-        for (let i = 0; i < wordsPerFrame && remaining; i += 1) {
-          const chunk = takeNaturalChunk(remaining);
-          if (!chunk || (chunk === remaining && streaming && !/\s/.test(remaining))) break;
-          next += chunk;
-          remaining = remaining.slice(chunk.length);
-        }
-        if (!next && !streaming) next = remaining;
-        if (next) {
-          queueRef.current = remaining;
-          visibleRef.current += next;
-          setVisible(visibleRef.current);
-          if (typeof performance !== 'undefined') {
-            console.debug('[Atlas stream render]', { at: performance.now(), visibleLength: visibleRef.current.length });
+        const elapsed = lastRef.current ? now - lastRef.current : 28;
+        if (elapsed >= 24) {
+          // Reveal one word/lexical unit smoothly per ~28ms tick.
+          let remaining = queueRef.current;
+          let chunk = takeNaturalChunk(remaining);
+          if (chunk && !(chunk === remaining && streaming && !/\s/.test(remaining))) {
+            remaining = remaining.slice(chunk.length);
+            queueRef.current = remaining;
+            visibleRef.current += chunk;
+            setVisible(visibleRef.current);
+            lastRef.current = now;
+          } else if (!streaming && remaining) {
+            queueRef.current = '';
+            visibleRef.current += remaining;
+            setVisible(visibleRef.current);
+            lastRef.current = now;
           }
         }
+      } else {
+        lastRef.current = now;
       }
-      lastRef.current = now;
       if (queueRef.current.length || streaming) frameRef.current = requestAnimationFrame(tick);
       else frameRef.current = null;
     };

@@ -111,7 +111,7 @@ export async function checkAnswerConfidence(answer, sources = [], question = '')
 
 export async function fetchConversations() {
   try {
-    return await safeFetchJson(`${API_BASE}/conversations`);
+    return await safeFetchJson(`${API_BASE}/conversations`, { cache: 'no-store' });
   } catch {
     return [];
   }
@@ -125,7 +125,7 @@ export async function deleteConversation(conversationId) {
 
 export async function fetchCurrentUser() {
   try {
-    return await safeFetchJson(`${API_BASE}/auth/me`);
+    return await safeFetchJson(`${API_BASE}/auth/me`, { cache: 'no-store' });
   } catch {
     return { authenticated: false, user: null };
   }
@@ -232,7 +232,9 @@ async function streamChat(body, { onActivity = () => {}, onToken = () => {}, sig
       const parsed = JSON.parse(detail);
       message = parsed.detail || parsed.error || parsed.message || message;
     } catch { /* keep status-only message for non-JSON responses */ }
-    throw new Error(message);
+    const err = new Error(message);
+    err.status = response.status;
+    throw err;
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
