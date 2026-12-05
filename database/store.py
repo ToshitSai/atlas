@@ -925,6 +925,7 @@ class ResearchStore:
             "id": record["id"],
             "email": record["email"],
             "displayName": record.get("displayName") or record["email"].split("@")[0],
+            "authProvider": record.get("authProvider") or "password",
             "createdAt": record.get("createdAt"),
         }
 
@@ -1011,6 +1012,66 @@ class ResearchStore:
             record = users.get(user_id)
             return self._public_user(record) if record else None
 
+    def upsert_oauth_user(
+        self,
+        email: str,
+        display_name: str = "",
+        provider: str = "google",
+        provider_sub: str = "",
+    ) -> Dict[str, Any]:
+        """Create or load a verified OAuth user account (e.g., Google Sign-In) and persist it."""
+        norm_email = str(email or "").strip().lower()
+        if not norm_email or "@" not in norm_email or len(norm_email) > 254:
+            raise ValueError("A verified email address is required.")
+        clean_name = " ".join(str(display_name or "").split())[:80] or norm_email.split("@")[0]
+        with self.lock:
+            users = self._kv_load_users()
+            existing = None
+            for record in users.values():
+                if str(record.get("email") or "").lower() == norm_email:
+                    existing = record
+                    break
+            if existing:
+                if provider_sub and not existing.get("providerSub"):
+                    existing["providerSub"] = str(provider_sub)
+                if provider and not existing.get("authProvider"):
+                    existing["authProvider"] = provider
+                if not existing.get("displayName"):
+                    existing["displayName"] = clean_name
+                users[existing["id"]] = existing
+                self._kv_save_users(users)
+                if self.repo is not None and self._db_healthy:
+                    try:
+                        self.repo.get_or_create_user(
+                            existing["id"],
+                            name=existing.get("displayName") or clean_name,
+                            email=norm_email,
+                        )
+                    except Exception:
+                        pass
+                return self._public_user(existing)
+
+            import uuid as _uuid
+            import datetime as _dt
+            uid = f"usr-{_uuid.uuid4().hex[:16]}"
+            record = {
+                "id": uid,
+                "email": norm_email,
+                "displayName": clean_name,
+                "authProvider": provider,
+                "providerSub": str(provider_sub or ""),
+                "passwordHash": "",
+                "createdAt": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+            }
+            users[uid] = record
+            self._kv_save_users(users)
+            if self.repo is not None and self._db_healthy:
+                try:
+                    self.repo.get_or_create_user(uid, name=clean_name, email=norm_email)
+                except Exception:
+                    pass
+            return self._public_user(record)
+
     def update_user_display_name(self, user_id: str, new_name: str) -> Optional[Dict[str, Any]]:
         clean_name = " ".join(str(new_name or "").split())
         if not clean_name:
@@ -1025,6 +1086,16 @@ class ResearchStore:
             record["displayName"] = clean_name
             users[user_id] = record
             self._kv_save_users(users)
+            if self.repo is not None and self._db_healthy:
+                try:
+                    with self.repo.db.connection() as conn:
+                        conn.execute(
+                            "UPDATE users SET name = %s WHERE external_id = %s",
+                            (clean_name, user_id),
+                        )
+                        conn.commit()
+                except Exception:
+                    pass
             return self._public_user(record)
 
 store = ResearchStore()

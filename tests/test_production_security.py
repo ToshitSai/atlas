@@ -346,3 +346,89 @@ def test_protected_streaming_and_research_require_auth(monkeypatch):
     assert "event: answer_delta" in body
     assert "event: sources" in body
     assert "event: final" in body
+
+
+def test_google_oauth_flow_persists_user_and_allows_rename(monkeypatch):
+    import json as _json
+    import urllib.parse as _urlparse
+    from fastapi.testclient import TestClient
+    import backend.main as main_module
+
+    client = TestClient(main_module.app, follow_redirects=False)
+
+    # Without env vars, config reports disabled and /start redirects cleanly with error
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+    monkeypatch.delenv("GOOGLE_CLIENT_SECRET", raising=False)
+    r_cfg_off = client.get("/api/auth/google/config")
+    assert r_cfg_off.status_code == 200
+    assert r_cfg_off.json()["enabled"] is False
+    r_start_off = client.get("/api/auth/google/start")
+    assert r_start_off.status_code == 302
+    assert "error=google_not_configured" in r_start_off.headers["location"]
+
+    # With Google OAuth configured, /start sets signed state cookie and redirects to Google
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "test-google-client-id")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "test-google-client-secret")
+    assert client.get("/api/auth/google/config").json()["enabled"] is True
+
+    r_start = client.get("/api/auth/google/start")
+    assert r_start.status_code == 302
+    loc = r_start.headers["location"]
+    assert loc.startswith("https://accounts.google.com/o/oauth2/v2/auth?")
+    parsed_qs = _urlparse.parse_qs(_urlparse.urlparse(loc).query)
+    state_val = parsed_qs["state"][0]
+
+    # Invalid state is rejected
+    r_bad_state = client.get("/api/auth/google/callback?code=abc&state=tampered")
+    assert r_bad_state.status_code == 302
+    assert "error=google_state_invalid" in r_bad_state.headers["location"]
+
+    # Mock Google token exchange + userinfo response
+    class _FakeResp:
+        def __init__(self, payload):
+            self._raw = _json.dumps(payload).encode("utf-8")
+
+        def read(self):
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    google_email = f"google-user-{id(client)}@gmail.com"
+
+    def _fake_urlopen(req, timeout=10):
+        url = getattr(req, "full_url", str(req))
+        if "oauth2.googleapis.com/token" in url:
+            return _FakeResp({"access_token": "fake-google-access-token"})
+        if "openidconnect.googleapis.com/v1/userinfo" in url:
+            return _FakeResp({
+                "sub": "google-sub-12345",
+                "email": google_email,
+                "email_verified": True,
+                "name": "Google Researcher",
+            })
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(main_module.urllib.request, "urlopen", _fake_urlopen)
+
+    r_cb = client.get(f"/api/auth/google/callback?code=auth-code-1&state={_urlparse.quote(state_val)}")
+    assert r_cb.status_code == 302
+    assert r_cb.headers["location"] == "/atlas"
+
+    # Session cookie is now authenticated and user data is persisted
+    r_me = client.get("/api/auth/me")
+    assert r_me.status_code == 200
+    me_data = r_me.json()
+    assert me_data["authenticated"] is True
+    assert me_data["user"]["email"] == google_email
+    assert me_data["user"]["displayName"] == "Google Researcher"
+    assert me_data["user"]["authProvider"] == "google"
+
+    # User can rename their display name after logging in
+    r_ren = client.patch("/api/auth/profile", json={"displayName": "Dr. Google Researcher"})
+    assert r_ren.status_code == 200
+    assert r_ren.json()["user"]["displayName"] == "Dr. Google Researcher"
+    assert client.get("/api/auth/me").json()["user"]["displayName"] == "Dr. Google Researcher"

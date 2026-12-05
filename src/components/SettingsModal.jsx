@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 
 /**
  * Research Settings & Telemetry Modal.
@@ -7,9 +7,40 @@ export default function SettingsModal({
   isOpen = false,
   onClose,
   settings = {},
+  currentUser = null,
+  onRenameUser,
   onSignOut,
 }) {
+  const [nameInput, setNameInput] = useState('');
+  const [nameSaving, setNameSaving] = useState(false);
+  const [nameStatus, setNameStatus] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setNameInput(currentUser?.displayName || '');
+    setNameStatus('');
+  }, [isOpen, currentUser?.displayName]);
+
   if (!isOpen) return null;
+
+  const handleSaveName = async (e) => {
+    e.preventDefault();
+    const trimmed = nameInput.trim();
+    if (!trimmed) {
+      setNameStatus('error:Display name cannot be empty.');
+      return;
+    }
+    setNameSaving(true);
+    setNameStatus('');
+    try {
+      await onRenameUser?.(trimmed);
+      setNameStatus('saved:Name updated.');
+    } catch (err) {
+      setNameStatus(`error:${err?.message || 'Could not update name.'}`);
+    } finally {
+      setNameSaving(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 animate-panel-entrance" role="dialog" aria-modal="true">
@@ -31,6 +62,38 @@ export default function SettingsModal({
 
         {/* Settings & Telemetry Details */}
         <div className="space-y-3 font-sans">
+          {currentUser && (
+            <form onSubmit={handleSaveName} className="space-y-1.5 font-sans p-2.5 rounded-lg bg-[#1B1B1B] border border-[#303030]">
+              <div className="flex items-center justify-between">
+                <span className="text-[#8A8884] text-xs font-medium">Account Name</span>
+                <span className="text-[10px] text-[#8A8884] truncate max-w-[180px]">{currentUser.email}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={nameInput}
+                  onChange={(e) => setNameInput(e.target.value)}
+                  maxLength={80}
+                  aria-label="Account display name"
+                  placeholder="Your display name"
+                  className="flex-1 rounded-md bg-[#121212] border border-[#303030] px-2.5 py-1.5 text-xs text-[#E8E5DF] focus:outline-none focus:border-[#FFD800]"
+                />
+                <button
+                  type="submit"
+                  disabled={nameSaving}
+                  className="px-3 py-1.5 rounded-md bg-[#FFD800] text-[#0D0C0A] font-semibold text-xs hover:opacity-90 disabled:opacity-60 cursor-pointer"
+                >
+                  {nameSaving ? 'Saving…' : 'Save'}
+                </button>
+              </div>
+              {nameStatus && (
+                <div className={`text-[11px] ${nameStatus.startsWith('error:') ? 'text-red-400' : 'text-emerald-400'}`}>
+                  {nameStatus.replace(/^(error:|saved:)/, '')}
+                </div>
+              )}
+            </form>
+          )}
+
           <div className="space-y-1 font-sans">
             <span className="text-[#8A8884] text-xs font-medium block font-sans">Execution Mode</span>
             <div className="p-2.5 rounded-lg bg-[#1B1B1B] border border-[#303030] text-[#E8E5DF] font-sans text-xs flex justify-between items-center">

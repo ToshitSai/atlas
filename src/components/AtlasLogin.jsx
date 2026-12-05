@@ -143,25 +143,42 @@ function IconAlertWarning(props) {
   );
 }
 
+function IconGoogleMark(props) {
+  var size = props.size || 16;
+  return (
+    <svg width={size} height={size} viewBox="0 0 18 18" aria-hidden="true" style={props.style}>
+      <path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62Z" />
+      <path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.95v2.33A9 9 0 0 0 9 18Z" />
+      <path fill="#FBBC05" d="M3.97 10.72A5.41 5.41 0 0 1 3.68 9c0-.6.1-1.18.29-1.72V4.95H.95A9 9 0 0 0 0 9c0 1.45.35 2.82.95 4.05l3.02-2.33Z" />
+      <path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58C13.46.89 11.43 0 9 0A9 9 0 0 0 .95 4.95l3.02 2.33C4.68 5.16 6.66 3.58 9 3.58Z" />
+    </svg>
+  );
+}
+
 export default function AtlasLogin(props) {
   var safeProps = props || {};
   var initialMode = safeProps.initialMode === "signup" ? "signup" : "signin";
+  var initialError = safeProps.initialError || "";
   var onModeChange = safeProps.onModeChange;
-  var onSubmitAuth = safeProps.onSubmitAuth;
-  var onComplete = safeProps.onComplete;
   var onSignIn = safeProps.onSignIn;
   var onSignUp = safeProps.onSignUp;
+  var onGoogleSignIn = safeProps.onGoogleSignIn;
   var onSuccess = safeProps.onSuccess;
+  var onBack = safeProps.onBack;
 
   var modeState = useState(initialMode);
   var mode = modeState[0];
   var setMode = modeState[1];
 
-  var emailState = useState("toshit@atlas.ai");
+  var nameState = useState("");
+  var displayName = nameState[0];
+  var setDisplayName = nameState[1];
+
+  var emailState = useState("");
   var email = emailState[0];
   var setEmail = emailState[1];
 
-  var passwordState = useState("research-mode");
+  var passwordState = useState("");
   var password = passwordState[0];
   var setPassword = passwordState[1];
 
@@ -173,21 +190,21 @@ export default function AtlasLogin(props) {
   var keepSignedIn = keepSignedInState[0];
   var setKeepSignedIn = keepSignedInState[1];
 
-  var statusState = useState("idle");
+  var statusState = useState(initialError ? "error" : "idle");
   var status = statusState[0];
   var setStatus = statusState[1];
 
-  var errorMessageState = useState("");
+  var errorMessageState = useState(initialError);
   var errorMessage = errorMessageState[0];
   var setErrorMessage = errorMessageState[1];
+
+  var doneNameState = useState("Toshit");
+  var doneName = doneNameState[0];
+  var setDoneName = doneNameState[1];
 
   var primaryHoverState = useState(false);
   var primaryHover = primaryHoverState[0];
   var setPrimaryHover = primaryHoverState[1];
-
-  var welcomeNameState = useState("Toshit");
-  var welcomeName = welcomeNameState[0];
-  var setWelcomeName = welcomeNameState[1];
 
   function switchMode(nextMode) {
     setMode(nextMode);
@@ -198,55 +215,41 @@ export default function AtlasLogin(props) {
     }
   }
 
-  function completeSuccess(result) {
-    if (result && result.displayName) {
-      setWelcomeName(String(result.displayName));
+  function completeSuccess(resolvedName) {
+    if (resolvedName) {
+      setDoneName(resolvedName);
     }
     setStatus("done");
-    var doneCb = typeof onComplete === "function" ? onComplete : onSuccess;
-    if (typeof doneCb === "function") {
+    if (typeof onSuccess === "function") {
       setTimeout(function () {
-        doneCb();
+        onSuccess();
       }, 1700);
     }
   }
 
-  function runSubmit(isSso) {
+  function submit(e) {
+    if (e && typeof e.preventDefault === "function") {
+      e.preventDefault();
+    }
     if (status === "busy") return;
 
     var trimmedEmail = String(email || "").trim();
     var rawPassword = String(password || "");
-    if (!isSso && (trimmedEmail.indexOf("@") === -1 || rawPassword.length < 4)) {
-      setErrorMessage("Check your email and password, then try again.");
+    var trimmedName = String(displayName || "").trim();
+    var minPassLen = mode === "signup" ? 6 : 4;
+
+    if (trimmedEmail.indexOf("@") === -1 || rawPassword.length < minPassLen) {
+      setErrorMessage(
+        mode === "signup"
+          ? "Enter a valid email and a password of at least 6 characters."
+          : "Check your email and password, then try again."
+      );
       setStatus("error");
       return;
     }
 
     setErrorMessage("");
     setStatus("busy");
-
-    if (typeof onSubmitAuth === "function") {
-      Promise.resolve()
-        .then(function () {
-          return onSubmitAuth({
-            mode: mode,
-            email: trimmedEmail,
-            password: rawPassword,
-            keepSignedIn: keepSignedIn,
-            sso: Boolean(isSso),
-          });
-        })
-        .then(function (result) {
-          completeSuccess(result);
-        })
-        .catch(function (err) {
-          setErrorMessage(
-            (err && err.message) || "Check your email and password, then try again."
-          );
-          setStatus("error");
-        });
-      return;
-    }
 
     var handler = mode === "signup" ? onSignUp : onSignIn;
     if (typeof handler === "function") {
@@ -255,11 +258,18 @@ export default function AtlasLogin(props) {
           return handler({
             email: trimmedEmail,
             password: rawPassword,
+            name: trimmedName || trimmedEmail.split("@")[0],
             keepSignedIn: keepSignedIn,
           });
         })
         .then(function (result) {
-          completeSuccess(result);
+          var resolvedUser = (result && result.user) || result || {};
+          var greetingName =
+            resolvedUser.displayName ||
+            trimmedName ||
+            trimmedEmail.split("@")[0] ||
+            "Researcher";
+          completeSuccess(greetingName);
         })
         .catch(function (err) {
           setErrorMessage(
@@ -271,15 +281,29 @@ export default function AtlasLogin(props) {
     }
 
     setTimeout(function () {
-      completeSuccess();
+      completeSuccess(trimmedName || trimmedEmail.split("@")[0] || "Toshit");
     }, 1400);
   }
 
-  function submit(e) {
-    if (e && typeof e.preventDefault === "function") {
-      e.preventDefault();
+  function handleGoogleClick() {
+    if (status === "busy") return;
+    setErrorMessage("");
+    if (typeof onGoogleSignIn === "function") {
+      setStatus("busy");
+      Promise.resolve()
+        .then(function () {
+          return onGoogleSignIn();
+        })
+        .catch(function (err) {
+          setErrorMessage(
+            (err && err.message) || "Google Sign-In could not be started."
+          );
+          setStatus("error");
+        });
+      return;
     }
-    runSubmit(false);
+    setErrorMessage("Google Sign-In handler is not connected.");
+    setStatus("error");
   }
 
   function handleFieldFocus(e) {
@@ -300,6 +324,7 @@ export default function AtlasLogin(props) {
 
   return (
     <div
+      className="atlas-login-root"
       style={{
         height: "100vh",
         width: "100vw",
@@ -312,8 +337,20 @@ export default function AtlasLogin(props) {
         boxSizing: "border-box",
       }}
     >
+      <style>{`
+        @media (max-width: 820px) {
+          .atlas-login-aside {
+            display: none !important;
+          }
+          .atlas-login-main {
+            padding: 20px !important;
+          }
+        }
+      `}</style>
+
       {/* LEFT BRAND PANEL */}
       <aside
+        className="atlas-login-aside"
         style={{
           width: "42%",
           minWidth: 320,
@@ -332,12 +369,15 @@ export default function AtlasLogin(props) {
           animate={{ y: [0, -3, 0] }}
           transition={{ duration: 3.5, repeat: Infinity, ease: "easeInOut" }}
           whileHover={{ scale: 1.06 }}
+          onClick={function () {
+            if (typeof onBack === "function") onBack();
+          }}
           style={{
             display: "inline-flex",
             alignItems: "center",
             gap: 12,
             width: "fit-content",
-            cursor: "default",
+            cursor: typeof onBack === "function" ? "pointer" : "default",
           }}
         >
           <div
@@ -470,6 +510,7 @@ export default function AtlasLogin(props) {
 
       {/* RIGHT FORM PANEL */}
       <main
+        className="atlas-login-main"
         style={{
           flex: 1,
           position: "relative",
@@ -684,7 +725,7 @@ export default function AtlasLogin(props) {
                     color: TOKENS.ink,
                   }}
                 >
-                  {"Welcome back, " + welcomeName + "."}
+                  {(mode === "signup" ? "Welcome, " : "Welcome back, ") + doneName + "."}
                 </h1>
                 <p
                   style={{
@@ -838,6 +879,50 @@ export default function AtlasLogin(props) {
                   })}
                 </div>
 
+                {/* Optional Name field on Sign up */}
+                {mode === "signup" && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.25 }}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                      backgroundColor: TOKENS.card,
+                      border: "1px solid " + TOKENS.line,
+                      borderRadius: 12,
+                      padding: "12px 14px",
+                      marginBottom: 12,
+                      transition: "border-color 150ms ease",
+                    }}
+                  >
+                    <IconAtSign size={15} color={TOKENS.ink3} style={{ flexShrink: 0 }} />
+                    <input
+                      type="text"
+                      aria-label="Your name"
+                      value={displayName}
+                      onChange={function (e) {
+                        setDisplayName(e.target.value);
+                      }}
+                      onFocus={handleFieldFocus}
+                      onBlur={handleFieldBlur}
+                      placeholder="Your name (editable later)"
+                      maxLength={80}
+                      autoComplete="name"
+                      style={{
+                        flex: 1,
+                        border: "none",
+                        outline: "none",
+                        background: "transparent",
+                        fontSize: 14,
+                        color: TOKENS.ink,
+                        fontFamily: TOKENS.sans,
+                      }}
+                    />
+                  </motion.div>
+                )}
+
                 {/* 3) Email field */}
                 <motion.div
                   initial={{ opacity: 0, y: 8 }}
@@ -906,7 +991,7 @@ export default function AtlasLogin(props) {
                     }}
                     onFocus={handleFieldFocus}
                     onBlur={handleFieldBlur}
-                    placeholder="Password"
+                    placeholder="At least 6 characters"
                     autoComplete={mode === "signup" ? "new-password" : "current-password"}
                     style={{
                       flex: 1,
@@ -981,7 +1066,7 @@ export default function AtlasLogin(props) {
                   <button
                     type="button"
                     onClick={function () {
-                      setErrorMessage("Password recovery is managed by your desk administrator.");
+                      setErrorMessage("Use Sign in with Google or contact your desk administrator to reset a password.");
                       setStatus("error");
                     }}
                     style={{
@@ -1120,13 +1205,11 @@ export default function AtlasLogin(props) {
                   <div style={{ flex: 1, height: 1, backgroundColor: TOKENS.line }} />
                 </motion.div>
 
-                {/* 9) SSO button */}
+                {/* 9) Sign in with Google button */}
                 <motion.button
                   type="button"
                   disabled={isBusy}
-                  onClick={function () {
-                    runSubmit(true);
-                  }}
+                  onClick={handleGoogleClick}
                   whileHover={
                     isBusy
                       ? undefined
@@ -1142,7 +1225,7 @@ export default function AtlasLogin(props) {
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "center",
-                    gap: 8,
+                    gap: 10,
                     fontSize: 13.5,
                     fontWeight: 500,
                     color: TOKENS.ink,
@@ -1150,8 +1233,8 @@ export default function AtlasLogin(props) {
                     cursor: isBusy ? "wait" : "pointer",
                   }}
                 >
-                  <IconAtSign size={15} color={TOKENS.ink2} />
-                  <span>Continue with institutional SSO</span>
+                  <IconGoogleMark size={16} />
+                  <span>Sign in with Google</span>
                 </motion.button>
 
                 {/* 10) Legal caption */}

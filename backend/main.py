@@ -25,7 +25,7 @@ import urllib.parse
 import logging
 from typing import Optional, Dict, Any
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse, FileResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse, FileResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -2102,6 +2102,188 @@ def auth_update_profile(payload: dict, request: Request):
     if not updated:
         raise HTTPException(status_code=404, detail="User account not found.")
     return {"authenticated": True, "user": updated}
+
+
+def _google_oauth_config() -> tuple[str, str]:
+    client_id = (os.environ.get("GOOGLE_CLIENT_ID") or "").strip()
+    client_secret = (os.environ.get("GOOGLE_CLIENT_SECRET") or "").strip()
+    return client_id, client_secret
+
+
+def _google_redirect_uri(request: Request) -> str:
+    explicit = (os.environ.get("GOOGLE_REDIRECT_URI") or "").strip()
+    if explicit:
+        return explicit
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc).split(",")[0].strip()
+    return f"{proto}://{host}/api/auth/google/callback"
+
+
+def _sign_oauth_state(nonce: str, exp: int) -> str:
+    payload = f"{nonce}.{exp}"
+    sig = hmac.new(SESSION_SIGNING_SECRET, payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def _verify_oauth_state(token: str) -> bool:
+    parts = str(token or "").split(".")
+    if len(parts) != 3:
+        return False
+    nonce, exp_str, sig = parts
+    if not nonce or not exp_str.isdigit():
+        return False
+    if int(exp_str) < int(time.time()):
+        return False
+    expected = hmac.new(SESSION_SIGNING_SECRET, f"{nonce}.{exp_str}".encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, sig)
+
+
+@app.get("/api/auth/google/config")
+def google_auth_config():
+    """Report whether Google Sign-In is configured on the server (never exposing secrets)."""
+    client_id, client_secret = _google_oauth_config()
+    return {
+        "enabled": bool(client_id and client_secret),
+        "tokenSignInEnabled": bool(client_id),
+        "clientId": client_id or None,
+    }
+
+
+@app.get("/api/auth/google/start")
+def google_auth_start(request: Request):
+    """Initiate Google OAuth 2.0 Authorization Code flow."""
+    client_id, client_secret = _google_oauth_config()
+    if not client_id or not client_secret:
+        accept = (request.headers.get("accept") or "").lower()
+        if "application/json" in accept and "text/html" not in accept:
+            raise HTTPException(
+                status_code=503,
+                detail="Google Sign-In is not configured on this server (missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).",
+            )
+        return RedirectResponse(url="/signin?error=google_not_configured", status_code=302)
+
+    state = _sign_oauth_state(secrets.token_urlsafe(16), int(time.time()) + 600)
+    redirect_uri = _google_redirect_uri(request)
+    query = urllib.parse.urlencode({
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "openid email profile",
+        "state": state,
+        "prompt": "select_account",
+    })
+    resp = RedirectResponse(url=f"https://accounts.google.com/o/oauth2/v2/auth?{query}", status_code=302)
+    is_secure = os.environ.get("VERCEL_ENV") == "production" or request.url.scheme == "https"
+    resp.set_cookie(
+        "atlas_oauth_state",
+        state,
+        max_age=600,
+        httponly=True,
+        samesite="lax",
+        secure=is_secure,
+        path="/",
+    )
+    return resp
+
+
+@app.get("/api/auth/google/callback")
+def google_auth_callback(
+    request: Request,
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+    error: Optional[str] = None,
+):
+    """Complete Google OAuth callback, persist user in backend store, and issue session cookie."""
+    if error:
+        return RedirectResponse(url="/signin?error=google_cancelled", status_code=302)
+
+    cookie_state = request.cookies.get("atlas_oauth_state", "")
+    if not state or not cookie_state or not hmac.compare_digest(state, cookie_state) or not _verify_oauth_state(state):
+        return RedirectResponse(url="/signin?error=google_state_invalid", status_code=302)
+
+    client_id, client_secret = _google_oauth_config()
+    if not client_id or not client_secret or not code:
+        return RedirectResponse(url="/signin?error=google_not_configured", status_code=302)
+
+    try:
+        token_body = urllib.parse.urlencode({
+            "code": code,
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "redirect_uri": _google_redirect_uri(request),
+            "grant_type": "authorization_code",
+        }).encode("utf-8")
+        token_req = urllib.request.Request(
+            "https://oauth2.googleapis.com/token",
+            data=token_body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            method="POST",
+        )
+        with urllib.request.urlopen(token_req, timeout=10) as token_resp:
+            token_data = json.loads(token_resp.read().decode("utf-8"))
+
+        access_token = token_data.get("access_token")
+        if not access_token:
+            return RedirectResponse(url="/signin?error=google_auth_failed", status_code=302)
+
+        user_req = urllib.request.Request(
+            "https://openidconnect.googleapis.com/v1/userinfo",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        with urllib.request.urlopen(user_req, timeout=10) as user_resp:
+            profile = json.loads(user_resp.read().decode("utf-8"))
+
+        email = str(profile.get("email") or "").strip().lower()
+        email_verified = profile.get("email_verified") is True or str(profile.get("email_verified")).lower() == "true"
+        if not email or not email_verified:
+            return RedirectResponse(url="/signin?error=google_email_unverified", status_code=302)
+
+        display_name = str(profile.get("name") or profile.get("given_name") or email.split("@")[0]).strip()
+        sub = str(profile.get("sub") or "").strip()
+        user = store.upsert_oauth_user(email=email, display_name=display_name, provider="google", provider_sub=sub)
+
+        resp = RedirectResponse(url="/atlas", status_code=302)
+        _issue_session_cookies(resp, request, user["id"])
+        resp.delete_cookie("atlas_oauth_state", path="/")
+        return resp
+    except Exception as exc:
+        logger.error("[GOOGLE OAUTH ERROR] error_type=%s", type(exc).__name__)
+        return RedirectResponse(url="/signin?error=google_auth_failed", status_code=302)
+
+
+@app.post("/api/auth/google/token")
+def google_auth_id_token(payload: dict, request: Request, response: Response):
+    """Verify a Google Identity Services ID token and issue an Atlas session cookie."""
+    client_id, _ = _google_oauth_config()
+    if not client_id:
+        raise HTTPException(status_code=503, detail="Google Sign-In is not configured on this server.")
+    credential = str((payload or {}).get("credential") or "").strip()
+    if not credential:
+        raise HTTPException(status_code=400, detail="Google credential token is required.")
+    try:
+        verify_url = "https://oauth2.googleapis.com/tokeninfo?" + urllib.parse.urlencode({"id_token": credential})
+        with urllib.request.urlopen(verify_url, timeout=10) as resp:
+            info = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        logger.error("[GOOGLE TOKEN VERIFY ERROR] error_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=401, detail="Invalid Google credential.")
+
+    if str(info.get("aud") or "") != client_id:
+        raise HTTPException(status_code=401, detail="Google token audience mismatch.")
+    email = str(info.get("email") or "").strip().lower()
+    email_verified = info.get("email_verified") is True or str(info.get("email_verified")).lower() == "true"
+    if not email or not email_verified:
+        raise HTTPException(status_code=401, detail="Verified Google email is required.")
+
+    display_name = str(info.get("name") or info.get("given_name") or email.split("@")[0]).strip()
+    user = store.upsert_oauth_user(
+        email=email,
+        display_name=display_name,
+        provider="google",
+        provider_sub=str(info.get("sub") or ""),
+    )
+    _issue_session_cookies(response, request, user["id"])
+    return {"authenticated": True, "user": user}
 
 
 @app.post("/api/files/analyze")

@@ -27,6 +27,8 @@ import {
   signInAccount,
   signOutAccount,
   updateDisplayName,
+  fetchGoogleAuthConfig,
+  getGoogleAuthStartUrl,
   saveLocalConversation,
   clearLocalHistory,
   sendDeepResearchStream,
@@ -1030,6 +1032,8 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
           isOpen={isSettingsOpen}
           onClose={() => setIsSettingsOpen(false)}
           settings={sysSettings}
+          currentUser={currentUser}
+          onRenameUser={handleRenameUser}
           onSignOut={handleSignOutAccount}
         />
         <AuthModal
@@ -1221,6 +1225,8 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         settings={sysSettings}
+        currentUser={currentUser}
+        onRenameUser={handleRenameUser}
         onSignOut={handleSignOutAccount}
       />
 
@@ -1268,12 +1274,29 @@ export default function App() {
 
   if (currentPath === '/signin' || currentPath === '/signup' || currentPath === '/login' || currentPath === '/auth') {
     const initialMode = currentPath === '/signup' ? 'signup' : 'signin';
+    const urlErrorCode = new URLSearchParams(window.location.search).get('error') || '';
+    const errorMessages = {
+      google_not_configured: 'Google Sign-In is not configured on this server yet (set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET).',
+      google_cancelled: 'Google Sign-In was cancelled.',
+      google_state_invalid: 'Google Sign-In session expired. Please try again.',
+      google_email_unverified: 'Your Google account email must be verified to sign in.',
+      google_auth_failed: 'Google Sign-In failed. Please try again.',
+    };
     return (
       <AtlasLogin
         initialMode={initialMode}
+        initialError={errorMessages[urlErrorCode] || ''}
         onModeChange={(nextMode) => navigateTo(nextMode === 'signup' ? '/signup' : '/signin')}
         onSignIn={({ email, password }) => signInAccount({ email, password })}
-        onSignUp={({ email, password }) => signUpAccount({ email, password, name: email.split('@')[0] })}
+        onSignUp={({ email, password, name }) => signUpAccount({ email, password, name })}
+        onGoogleSignIn={async () => {
+          const cfg = await fetchGoogleAuthConfig();
+          if (!cfg?.enabled) {
+            throw new Error('Google Sign-In is not configured on this server yet (set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET).');
+          }
+          window.location.assign(getGoogleAuthStartUrl());
+        }}
+        onBack={() => navigateTo('/atlas')}
         onSuccess={() => navigateTo('/atlas')}
       />
     );
