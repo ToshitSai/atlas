@@ -228,7 +228,11 @@ class AnonymousSessionMiddleware(BaseHTTPMiddleware):
         if path in ("/api/chat", "/api/chat/stream"):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             response.headers["Pragma"] = "no-cache"
-        if new_cookie or not (request.cookies.get(SESSION_COOKIE) or request.cookies.get("atlas_anon_session")):
+        has_set_cookie = any(
+            k.lower() == b"set-cookie" and SESSION_COOKIE.encode() in v
+            for k, v in getattr(response, "raw_headers", [])
+        )
+        if not has_set_cookie and (new_cookie or not (request.cookies.get(SESSION_COOKIE) or request.cookies.get("atlas_anon_session"))):
             is_secure = os.environ.get("VERCEL_ENV") == "production" or request.url.scheme == "https"
             response.set_cookie(
                 SESSION_COOKIE, session_token,
@@ -837,11 +841,8 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
     message = normalize_question(payload.get("message"))
     active_project_id = payload.get("projectId")
     anon_id = getattr(request.state, "anon_id", "anonymous")
-    require_auth = os.environ.get("REQUIRE_AUTH_FOR_CHAT")
-    if require_auth is None:
-        require_auth = "0" if os.environ.get("PYTEST_CURRENT_TEST") else "1"
-    if str(require_auth).strip() == "1" and not store.get_user_account(anon_id):
-        raise HTTPException(status_code=401, detail="Please sign in to chat with Atlas.")
+    if _is_chat_auth_required():
+        _require_authenticated_user(request, detail="Please sign in to chat with Atlas.")
     if active_project_id:
         # Namespacing check (no accounts): a project belongs to the anonymous
         # session that created it. Best-effort — a store failure must not block
@@ -1674,6 +1675,8 @@ async def chat_stream_endpoint(payload: dict, request: Request):
     ``event: token`` frames so the client renders text incrementally instead of
     waiting for the single ``event: final`` frame.
     """
+    if _is_chat_auth_required():
+        _require_authenticated_user(request, detail="Please sign in to chat with Atlas.")
     event_queue: queue.Queue = queue.Queue()
     result_box: Dict[str, Any] = {}
     # Set when the client disconnects so the research pipeline can stop real
@@ -1973,6 +1976,8 @@ def datasets_inspect(payload: dict):
 @app.post("/api/datasets/approve")
 def datasets_approve(payload: dict, request: Request):
     """User approved a dataset: download it, create a project, launch the real pipeline."""
+    if _is_chat_auth_required():
+        _require_authenticated_user(request, detail="Please sign in to start research.")
     repo_id = payload.get("repoId")
     if not repo_id:
         raise HTTPException(status_code=400, detail="repoId is required to approve a dataset.")
@@ -1989,22 +1994,43 @@ def datasets_approve(payload: dict, request: Request):
         logger.error("[DATASET APPROVAL ERROR] error_type=%s", type(e).__name__)
         raise HTTPException(status_code=502, detail="Dataset approval/loading failed. Please try again.")
 
+def _is_chat_auth_required() -> bool:
+    require_auth = os.environ.get("REQUIRE_AUTH_FOR_CHAT")
+    if require_auth is None:
+        require_auth = "0" if os.environ.get("PYTEST_CURRENT_TEST") else "1"
+    return str(require_auth).strip() == "1"
+
+
+def _require_authenticated_user(request: Request, detail: str = "Authentication required.") -> Dict[str, Any]:
+    """Verify the signed session cookie belongs to a registered user account."""
+    sid = getattr(request.state, "anon_id", "") or ""
+    if not sid.startswith("usr-"):
+        raise HTTPException(status_code=401, detail=detail)
+    user = store.get_user_account(sid)
+    if not user:
+        raise HTTPException(status_code=401, detail=detail)
+    return user
+
+
 @app.get("/api/conversations/{conversation_id}/messages")
 def get_conversation_messages(conversation_id: str, request: Request):
-    """Return the stored per-message history for a conversation (section 3)."""
-    return store.get_messages(f"{request.state.anon_id}:{conversation_id}")
+    """Return the stored per-message history for a conversation owned by the signed-in user."""
+    user = _require_authenticated_user(request)
+    return store.get_conversation_messages_for_owner(conversation_id, owner_id=user["id"])
 
 
 @app.get("/api/conversations")
 def list_conversations(request: Request):
-    """List saved chats that have exchanged at least one message."""
-    return store.list_conversations(owner_id=request.state.anon_id)
+    """List saved chats owned by the currently signed-in user."""
+    user = _require_authenticated_user(request)
+    return store.list_conversations(owner_id=user["id"])
 
 
 @app.delete("/api/conversations/{conversation_id}")
 def delete_conversation_endpoint(conversation_id: str, request: Request):
-    """Delete a conversation owned by the current session/user."""
-    deleted = store.delete_conversation(conversation_id, owner_id=request.state.anon_id)
+    """Delete a conversation owned by the currently signed-in user."""
+    user = _require_authenticated_user(request)
+    deleted = store.delete_conversation(conversation_id, owner_id=user["id"])
     if not deleted:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return {"deleted": True, "id": conversation_id}
@@ -2387,6 +2413,8 @@ async def start_research(
     file: Optional[UploadFile] = File(None)
 ):
     try:
+        if _is_chat_auth_required():
+            _require_authenticated_user(request, detail="Please sign in to start research.")
         if os.environ.get("VERCEL"):
             raise HTTPException(status_code=503, detail="Long-running research requires the persistent Atlas worker.")
         # Validate Research Objective
@@ -2481,7 +2509,7 @@ def _authorize_project(project_id: str, request: Request) -> Dict[str, Any]:
     """
     anon_id = getattr(request.state, "anon_id", "anonymous") if request else "anonymous"
     try:
-        if store.project_owned_by(project_id, anon_id) is False:
+        if store.project_owned_by(project_id, anon_id) is not True:
             raise HTTPException(status_code=404, detail="Project not found")
         proj = store.get_project(project_id)
     except HTTPException:

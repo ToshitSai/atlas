@@ -24,6 +24,18 @@ export async function saveLocalConversation(chat) {
   const db = await openLocalHistory();
   return new Promise((resolve, reject) => { const req = db.transaction('chats', 'readwrite').objectStore('chats').put(chat); req.onsuccess = () => resolve(chat); req.onerror = () => reject(req.error); });
 }
+export async function clearLocalHistory() {
+  try {
+    const db = await openLocalHistory();
+    return await new Promise((resolve) => {
+      const req = db.transaction('chats', 'readwrite').objectStore('chats').clear();
+      req.onsuccess = () => resolve(true);
+      req.onerror = () => resolve(false);
+    });
+  } catch {
+    return false;
+  }
+}
 
 // Accounts/auth were removed. The server issues an anonymous HttpOnly session
 // cookie and namespaces data by it; requests only need to send cookies along
@@ -85,8 +97,8 @@ export async function updateSettings(settings) {
 export async function fetchConversationMessages(conversationId) {
   try {
     return await safeFetchJson(`${API_BASE}/conversations/${conversationId}/messages`);
-  } catch (err) {
-    try { return (await localHistoryAll()).find((chat) => chat.id === conversationId)?.messages || []; } catch { return []; }
+  } catch {
+    return [];
   }
 }
 
@@ -100,8 +112,8 @@ export async function checkAnswerConfidence(answer, sources = [], question = '')
 export async function fetchConversations() {
   try {
     return await safeFetchJson(`${API_BASE}/conversations`);
-  } catch (err) {
-    try { return await localHistoryAll(); } catch { return []; }
+  } catch {
+    return [];
   }
 }
 

@@ -211,11 +211,13 @@ def test_auth_signup_login_rename_and_history_isolation():
     assert r_msgs.status_code == 200
     assert len(r_msgs.json()) >= 2
 
-    # Sign out -> anonymous again, cannot see or delete user's conversation
+    # Sign out -> anonymous again, cannot list, view, or delete user's conversation
     r_out = client.post("/api/auth/logout")
     assert r_out.status_code == 200
     assert r_out.json()["authenticated"] is False
-    assert client.delete(f"/api/conversations/{conv_id}").status_code == 404
+    assert client.get("/api/conversations").status_code == 401
+    assert client.get(f"/api/conversations/{conv_id}/messages").status_code == 401
+    assert client.delete(f"/api/conversations/{conv_id}").status_code == 401
 
     # Wrong password rejected, valid password restores account & history
     assert client.post("/api/auth/login", json={"email": email, "password": "wrong-password"}).status_code == 401
@@ -241,3 +243,106 @@ def test_chat_requires_login_when_enforced(monkeypatch):
     assert client.post("/api/auth/signup", json={"email": email, "password": "secret-password-1", "name": "Tester"}).status_code == 200
     r_ok = client.post("/api/chat", json={"message": "hi", "stream": False})
     assert r_ok.status_code == 200
+
+
+def test_history_privacy_two_account_isolation_and_switch():
+    from fastapi.testclient import TestClient
+    import backend.main as main_module
+
+    client_a = TestClient(main_module.app)
+    client_b = TestClient(main_module.app)
+
+    email_a = f"iso-a-{id(client_a)}@example.com"
+    email_b = f"iso-b-{id(client_b)}@example.com"
+    assert client_a.post("/api/auth/signup", json={"email": email_a, "password": "secret-password-1", "name": "Alice"}).status_code == 200
+    assert client_b.post("/api/auth/signup", json={"email": email_b, "password": "secret-password-1", "name": "Bob"}).status_code == 200
+
+    conv_a = "conv-alice-1"
+    conv_b = "conv-bob-1"
+    assert client_a.post("/api/chat", json={"message": "hi", "conversationId": conv_a, "stream": False}).status_code == 200
+    assert client_b.post("/api/chat", json={"message": "hi", "conversationId": conv_b, "stream": False}).status_code == 200
+
+    r_list_a = client_a.get("/api/conversations")
+    assert r_list_a.status_code == 200, r_list_a.text
+    r_list_b = client_b.get("/api/conversations")
+    assert r_list_b.status_code == 200, r_list_b.text
+    list_a = [c["id"] for c in r_list_a.json()]
+    list_b = [c["id"] for c in r_list_b.json()]
+    assert conv_a in list_a and conv_b not in list_a
+    assert conv_b in list_b and conv_a not in list_b
+
+    # Cross-account message retrieval and deletion must fail closed
+    assert client_a.get(f"/api/conversations/{conv_b}/messages").json() == []
+    assert client_a.delete(f"/api/conversations/{conv_b}").status_code == 404
+
+    # Logout and switch to Bob on client_a -> only Bob's history appears
+    assert client_a.post("/api/auth/logout").status_code == 200
+    assert client_a.get("/api/conversations").status_code == 401
+    assert client_a.post("/api/auth/login", json={"email": email_b, "password": "secret-password-1"}).status_code == 200
+    switched_list = [c["id"] for c in client_a.get("/api/conversations").json()]
+    assert conv_b in switched_list and conv_a not in switched_list
+
+
+def test_missing_owner_mapping_and_db_failure_fail_closed():
+    import threading
+    from unittest.mock import MagicMock
+    import database.repository  # noqa: F401
+    from database.research_ops import ResearchOpsMixin
+    from database.store import ResearchStore
+
+    class DummyRepo(ResearchOpsMixin):
+        pass
+
+    repo = DummyRepo()
+    repo._execute = MagicMock(return_value=[])
+    # Missing user_id must never execute an unscoped query
+    assert repo.list_conversations(user_id=None, limit=50) == []
+    assert repo.list_conversations(user_id="", limit=50) == []
+    repo._execute.assert_not_called()
+    assert repo.conversation_owned_by("c1", "") is False
+    assert repo.project_owned_by("p1", "") is False
+
+    # ResearchStore with missing DB mapping fails closed
+    fake_store = ResearchStore.__new__(ResearchStore)
+    fake_store.lock = threading.RLock()
+    fake_store.data = {"sessions": {"usr-bob:c1": {"messages": [{"role": "user", "content": "secret", "timestamp": "2026-01-01T00:00:00Z"}]}}}
+    fake_store._db_healthy = True
+    fake_store.repo = MagicMock()
+    fake_store.repo.get_user_id_by_external.return_value = None
+    assert fake_store.list_conversations(owner_id="anon-no-db-row") == []
+    fake_store.repo.list_conversations.assert_not_called()
+
+    # DB failure -> JSON fallback still fails closed for missing owner and isolates accounts
+    fake_store.repo.get_user_id_by_external.side_effect = RuntimeError("db down")
+    assert fake_store.list_conversations(owner_id=None) == []
+    assert fake_store.list_conversations(owner_id="") == []
+    assert fake_store.list_conversations(owner_id="usr-alice") == []
+    bob_chats = fake_store.list_conversations(owner_id="usr-bob")
+    assert len(bob_chats) == 1 and bob_chats[0]["id"] == "c1"
+
+
+def test_protected_streaming_and_research_require_auth(monkeypatch):
+    from fastapi.testclient import TestClient
+    import backend.main as main_module
+
+    monkeypatch.setenv("REQUIRE_AUTH_FOR_CHAT", "1")
+    client = TestClient(main_module.app)
+
+    # Protected stream & research reject unauthenticated callers before starting stream
+    r_stream_anon = client.post("/api/chat/stream", json={"message": "hi"})
+    assert r_stream_anon.status_code == 401
+    r_research_anon = client.post(
+        "/api/research",
+        data={"objective": "Improve fraud detection recall on imbalanced transactions"},
+    )
+    assert r_research_anon.status_code == 401
+
+    # Signed-in stream preserves existing SSE event format
+    email = f"stream-auth-{id(client)}@example.com"
+    assert client.post("/api/auth/signup", json={"email": email, "password": "secret-password-1", "name": "Streamer"}).status_code == 200
+    with client.stream("POST", "/api/chat/stream", json={"message": "hi", "conversationId": "conv-sse-1"}) as resp:
+        assert resp.status_code == 200
+        body = "".join(resp.iter_text())
+    assert "event: answer_delta" in body
+    assert "event: sources" in body
+    assert "event: final" in body

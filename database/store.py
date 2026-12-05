@@ -276,6 +276,8 @@ class ResearchStore:
         return [project for project in projects if not owner_id or project.get("ownerId") == owner_id]
 
     def project_owned_by(self, project_id: str, owner_id: str) -> bool:
+        if not project_id or not owner_id:
+            return False
         if self.repo is not None and self._db_healthy:
             try:
                 return self.repo.project_owned_by(project_id, owner_id)
@@ -649,23 +651,54 @@ class ResearchStore:
         sess = self.get_session(sid)
         return sess.get("messages", [])
 
-    def list_conversations(self, limit: int = 100, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Return durable chat summaries, deriving a useful title when needed."""
+    def get_conversation_messages_for_owner(self, conversation_id: str, owner_id: str) -> List[Dict[str, Any]]:
+        """Return messages for a conversation only if owned by `owner_id` (fail closed)."""
+        clean_owner = str(owner_id or "").strip()
+        clean_conv = str(conversation_id or "").strip()
+        if not clean_owner or not clean_conv:
+            return []
+        full_sid = f"{clean_owner}:{clean_conv}"
         if self.repo is not None and self._db_healthy:
             try:
-                db_user_id = self.repo.get_user_id_by_external(owner_id) if owner_id else None
+                if not self.repo.conversation_owned_by(full_sid, clean_owner):
+                    return []
+                messages = self.repo.get_messages(full_sid)
+                with self.lock:
+                    cached = self.data.setdefault("sessions", {}).setdefault(full_sid, {"messages": []})
+                    cached["messages"] = messages
+                return messages
+            except Exception as e:
+                print(f"[STORE DB WARNING] error_type={type(e).__name__}")
+                self._db_healthy = False
+        with self.lock:
+            sess = (self.data.get("sessions") or {}).get(full_sid)
+            return list(sess.get("messages", [])) if isinstance(sess, dict) else []
+
+    def list_conversations(self, limit: int = 100, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Return durable chat summaries scoped strictly to `owner_id` (fail closed)."""
+        clean_owner = str(owner_id or "").strip()
+        if not clean_owner:
+            return []
+        if self.repo is not None and self._db_healthy:
+            try:
+                db_user_id = self.repo.get_user_id_by_external(clean_owner)
+                if not db_user_id:
+                    return []
                 conversations = self.repo.list_conversations(user_id=db_user_id, limit=limit)
                 result = []
+                prefix = f"{clean_owner}:"
                 for conversation in conversations:
                     if not conversation.get("messageCount"):
                         continue
-                    messages = self.repo.get_messages(conversation["id"], limit=200)
+                    raw_id = str(conversation.get("id") or "")
+                    messages = self.repo.get_messages(raw_id, limit=200)
                     stored_title = str(conversation.get("title") or "").strip()
                     # Older conversations were initialized with this placeholder.
                     # It must not win over a later substantive user topic.
                     if stored_title.lower() in {"", "untitled research chat", "new research"}:
                         stored_title = self._conversation_title_from_messages(messages)
-                    result.append({**conversation, "title": stored_title})
+                    public_id = raw_id[len(prefix):] if raw_id.startswith(prefix) else raw_id
+                    result.append({**conversation, "id": public_id, "title": stored_title})
                 return result
             except Exception as e:
                 print(f"[STORE DB WARNING] error_type={type(e).__name__}")
@@ -673,15 +706,15 @@ class ResearchStore:
 
         with self.lock:
             summaries = []
-            prefix = f"{owner_id}:" if owner_id else ""
+            prefix = f"{clean_owner}:"
             for sid, session in self.data.get("sessions", {}).items():
-                if prefix and not sid.startswith(prefix):
+                if not sid.startswith(prefix):
                     continue
                 messages = session.get("messages", [])
                 if not messages:
                     continue
                 summaries.append({
-                    "id": sid[len(prefix):] if prefix and sid.startswith(prefix) else sid,
+                    "id": sid[len(prefix):],
                     "title": self._conversation_title_from_messages(messages),
                     "status": session.get("status"),
                     "createdAt": messages[0].get("timestamp"),

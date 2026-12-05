@@ -12,6 +12,7 @@ import HistoryView from './components/HistoryView';
 import TrainingDashboardView from './components/TrainingDashboardView';
 import SettingsModal from './components/SettingsModal';
 import AuthModal from './components/AuthModal';
+import AtlasLogin from './components/AtlasLogin';
 import AtlasLanding from './components/AtlasLanding';
 import { getDynamicGreeting, ROTATING_PLACEHOLDERS } from './utils/greeting';
 
@@ -27,6 +28,7 @@ import {
   signOutAccount,
   updateDisplayName,
   saveLocalConversation,
+  clearLocalHistory,
   sendDeepResearchStream,
   sendChatStream,
   checkAnswerConfidence,
@@ -122,7 +124,7 @@ const STAGE_NAME_MAP = {
 // circles next to a completion header.
 const DATASET_DEPENDENT_STAGES = [5, 6, 7, 8, 10, 11, 12];
 
-function WorkspaceApp({ onSignOut }) {
+function WorkspaceApp({ onSignOut, onNavigateAuth }) {
   useEffect(() => {
     if (globalThis.__ATLAS_BUILD_VERSION_LOGGED__) return;
     globalThis.__ATLAS_BUILD_VERSION_LOGGED__ = true;
@@ -215,6 +217,8 @@ function WorkspaceApp({ onSignOut }) {
   const [historyItems, setHistoryItems] = useState([]);
   const [historyLoadState, setHistoryLoadState] = useState('idle');
   const [currentUser, setCurrentUser] = useState(null);
+  const [authResolved, setAuthResolved] = useState(false);
+  const authEpochRef = useRef(0);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState('signin');
   const [authPromptReason, setAuthPromptReason] = useState('');
@@ -262,13 +266,20 @@ function WorkspaceApp({ onSignOut }) {
     };
   }, []);
 
-  // Hydrate the real authenticated conversation list on startup. This is
-  // intentionally separate from the active turn state so a refresh cannot
-  // erase previously persisted conversations from the sidebar.
-  const refreshConversations = async () => {
+  // Hydrate the real authenticated conversation list only after auth resolves.
+  // Discard late responses if the account changes or logs out mid-flight.
+  const refreshConversations = async (userOverride = undefined) => {
+    const activeUser = userOverride !== undefined ? userOverride : currentUser;
+    if (!activeUser) {
+      setHistoryItems([]);
+      setHistoryLoadState('idle');
+      return;
+    }
+    const requestEpoch = authEpochRef.current;
     setHistoryLoadState('loading');
     try {
       const items = await fetchConversations();
+      if (requestEpoch !== authEpochRef.current) return;
       if (!Array.isArray(items)) return;
       setHistoryItems(mergeConversationHistory(items).map((item) => ({
         id: item.id || item.conversationId,
@@ -279,25 +290,44 @@ function WorkspaceApp({ onSignOut }) {
         isDeep: Boolean(item.isDeep || item.mode === 'deep_research'),
       })));
     } finally {
-      setHistoryLoadState('ready');
+      if (requestEpoch === authEpochRef.current) {
+        setHistoryLoadState('ready');
+      }
     }
   };
 
   useEffect(() => {
     let cancelled = false;
+    const requestEpoch = authEpochRef.current;
     fetchCurrentUser().then((res) => {
-      if (!cancelled) setCurrentUser(res?.user || null);
+      if (cancelled || requestEpoch !== authEpochRef.current) return;
+      const resolvedUser = res?.user || null;
+      setCurrentUser(resolvedUser);
+      setAuthResolved(true);
+      if (resolvedUser) {
+        refreshConversations(resolvedUser);
+      } else {
+        setHistoryItems([]);
+        setHistoryLoadState('idle');
+        clearLocalHistory();
+      }
     });
-    refreshConversations();
     return () => { cancelled = true; };
   }, []);
 
   const handleSignIn = async ({ email, password }) => {
     const res = await signInAccount({ email, password });
     const loggedInUser = res?.user || null;
+    if (currentUser?.id && loggedInUser?.id && currentUser.id !== loggedInUser.id) {
+      handleNewQuestion();
+    }
+    authEpochRef.current += 1;
+    setHistoryItems([]);
+    await clearLocalHistory();
     setCurrentUser(loggedInUser);
+    setAuthResolved(true);
     setAuthPromptReason('');
-    await refreshConversations();
+    await refreshConversations(loggedInUser);
     if (loggedInUser && pendingChatRequestRef.current) {
       const queued = pendingChatRequestRef.current;
       pendingChatRequestRef.current = null;
@@ -308,9 +338,16 @@ function WorkspaceApp({ onSignOut }) {
   const handleSignUp = async ({ email, password, name }) => {
     const res = await signUpAccount({ email, password, name });
     const loggedInUser = res?.user || null;
+    if (currentUser?.id && loggedInUser?.id && currentUser.id !== loggedInUser.id) {
+      handleNewQuestion();
+    }
+    authEpochRef.current += 1;
+    setHistoryItems([]);
+    await clearLocalHistory();
     setCurrentUser(loggedInUser);
+    setAuthResolved(true);
     setAuthPromptReason('');
-    await refreshConversations();
+    await refreshConversations(loggedInUser);
     if (loggedInUser && pendingChatRequestRef.current) {
       const queued = pendingChatRequestRef.current;
       pendingChatRequestRef.current = null;
@@ -319,12 +356,16 @@ function WorkspaceApp({ onSignOut }) {
   };
 
   const handleSignOutAccount = async () => {
+    authEpochRef.current += 1;
     try {
       await signOutAccount();
     } catch { /* ignore */ }
     setCurrentUser(null);
+    setAuthResolved(true);
+    setHistoryItems([]);
+    setHistoryLoadState('idle');
+    await clearLocalHistory();
     handleNewQuestion();
-    await refreshConversations();
     onSignOut?.();
   };
 
@@ -802,12 +843,15 @@ function WorkspaceApp({ onSignOut }) {
   };
 
   const handleSelectConversation = async (item, updateUrl = true) => {
+    if (!currentUser) return;
     const selectedId = item?.conversationId || item?.id;
     if (!selectedId) return;
+    const requestEpoch = authEpochRef.current;
     setSidebarOpen(false);
     if (updateUrl) window.history.pushState({ chatId: selectedId }, '', `/chat/${encodeURIComponent(selectedId)}`);
     setHistoryLoadState('loading');
     const messages = await fetchConversationMessages(selectedId);
+    if (requestEpoch !== authEpochRef.current) return;
     const rows = Array.isArray(messages) ? messages : (messages?.messages || []);
     const turns = [];
     let current = null;
@@ -939,7 +983,15 @@ function WorkspaceApp({ onSignOut }) {
           onSelectHistoryItem={handleSelectConversation}
           onDeleteHistoryItem={handleDeleteConversation}
           currentUser={currentUser}
-          onOpenAuth={(mode) => { setAuthPromptReason(''); setAuthModalMode(mode || 'signin'); setAuthModalOpen(true); }}
+          onOpenAuth={(mode) => {
+            if (onNavigateAuth) {
+              onNavigateAuth(mode || 'signin');
+              return;
+            }
+            setAuthPromptReason('');
+            setAuthModalMode(mode || 'signin');
+            setAuthModalOpen(true);
+          }}
           onSignOut={handleSignOutAccount}
           onRenameUser={handleRenameUser}
           backendConnected={backendConnected}
@@ -1194,20 +1246,43 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (window.location.pathname === '/login' || window.location.pathname === '/auth' || window.location.pathname.startsWith('/sso-callback')) {
+    if (window.location.pathname.startsWith('/sso-callback')) {
       window.history.replaceState({}, '', '/atlas');
       setCurrentPath('/atlas');
+    } else if (window.location.pathname === '/login' || window.location.pathname === '/auth') {
+      window.history.replaceState({}, '', '/signin');
+      setCurrentPath('/signin');
     }
   }, [currentPath]);
 
-  const handleSignOut = () => {
-    window.history.pushState({}, '', '/atlas');
-    setCurrentPath('/atlas');
+  const navigateTo = (path) => {
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+    }
+    setCurrentPath(path);
   };
+
+  const handleSignOut = () => {
+    navigateTo('/atlas');
+  };
+
+  if (currentPath === '/signin' || currentPath === '/signup' || currentPath === '/login' || currentPath === '/auth') {
+    const initialMode = currentPath === '/signup' ? 'signup' : 'signin';
+    return (
+      <AtlasLogin
+        initialMode={initialMode}
+        onModeChange={(nextMode) => navigateTo(nextMode === 'signup' ? '/signup' : '/signin')}
+        onSignIn={({ email, password }) => signInAccount({ email, password })}
+        onSignUp={({ email, password }) => signUpAccount({ email, password, name: email.split('@')[0] })}
+        onSuccess={() => navigateTo('/atlas')}
+      />
+    );
+  }
 
   return (
     <WorkspaceApp
       onSignOut={handleSignOut}
+      onNavigateAuth={(mode) => navigateTo(mode === 'signup' ? '/signup' : '/signin')}
     />
   );
 }

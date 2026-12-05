@@ -52,13 +52,16 @@ def test_sessions_are_isolated(isolate_store):
 
 def test_conversation_list_is_persisted_and_titled_from_first_user_message(isolate_store):
     """Regression: a completed exchange is a durable sidebar chat after reload."""
-    sid = "conv-sidebar"
+    owner = "usr-store-test"
+    conv_id = "conv-sidebar"
+    sid = f"{owner}:{conv_id}"
     isolate_store.record_message(sid, "user", "Improve fraud detection with a robust baseline")
     isolate_store.record_message(sid, "assistant", "Start with a stratified validation split.")
 
-    chats = isolate_store.list_conversations()
+    assert isolate_store.list_conversations() == []
+    chats = isolate_store.list_conversations(owner_id=owner)
     assert len(chats) == 1
-    assert chats[0]["id"] == sid
+    assert chats[0]["id"] == conv_id
     assert chats[0]["title"] == "Fraud detection model design"
     assert chats[0]["messageCount"] == 2
 
@@ -67,7 +70,7 @@ def test_conversation_list_is_persisted_and_titled_from_first_user_message(isola
     isolate_store._save_file()
     from database.store import ResearchStore
     reloaded = ResearchStore(isolate_store.filepath)
-    assert reloaded.list_conversations()[0]["id"] == sid
+    assert reloaded.list_conversations(owner_id=owner)[0]["id"] == conv_id
     assert [m["content"] for m in reloaded.get_messages(sid)] == [
         "Improve fraud detection with a robust baseline",
         "Start with a stratified validation split.",
