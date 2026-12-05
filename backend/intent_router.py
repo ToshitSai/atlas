@@ -1901,16 +1901,17 @@ def _general_answer(message: str, topic: Optional[str], history_ctx: str = "", o
     # any token was emitted).
     if on_token is not None:
         try:
-            streamed = query_llm_stream(prompt, GENERAL_ASSISTANT_SYSTEM_PROMPT, on_token=on_token, timeout=60)
+            streamed = query_llm_stream(prompt, GENERAL_ASSISTANT_SYSTEM_PROMPT, on_token=on_token, timeout=25)
         except Exception:
             streamed = None
         if streamed and streamed.strip():
             return streamed.strip()
 
-    res_dict = query_llm_with_continuation(prompt, GENERAL_ASSISTANT_SYSTEM_PROMPT, timeout=60, query_fn=query_llm)
-    llm_answer = res_dict.get("text") if isinstance(res_dict, dict) else res_dict
-    if llm_answer and llm_answer.strip():
-        return llm_answer.strip()
+    if any_provider_configured():
+        res_dict = query_llm_with_continuation(prompt, GENERAL_ASSISTANT_SYSTEM_PROMPT, timeout=25, query_fn=query_llm)
+        llm_answer = res_dict.get("text") if isinstance(res_dict, dict) else res_dict
+        if llm_answer and llm_answer.strip():
+            return llm_answer.strip()
     if known:
         return known
     try:

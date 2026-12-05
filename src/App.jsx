@@ -1033,6 +1033,27 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
           onToggleSidebar={() => setSidebarOpen((open) => !open)}
         />
         <main className={`flex-1 min-w-0 h-screen overflow-hidden relative flex flex-col bg-[var(--bg-main)] ${!sidebarOpen ? 'md:pl-12' : ''}`} inert={isMobileNavOpen ? '' : undefined}>
+          <header className="md:hidden flex items-center justify-between px-3 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--surface)] shrink-0 z-20">
+            <button
+              type="button"
+              onClick={() => setIsMobileNavOpen(true)}
+              aria-label="Open menu"
+              className="h-9 w-9 rounded-lg flex items-center justify-center border border-[var(--border-subtle)] bg-[var(--bg-main)] text-[var(--text-main)]"
+            >
+              <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+            </button>
+            <span className="text-sm font-bold tracking-tight text-[var(--text-main)]">Atlas</span>
+            <button
+              type="button"
+              onClick={handleNewQuestion}
+              aria-label="New chat"
+              className="h-9 px-2.5 rounded-lg flex items-center gap-1 border border-[var(--border-subtle)] bg-[var(--bg-main)] text-xs font-medium text-[var(--text-main)]"
+            >
+              <span>+ New</span>
+            </button>
+          </header>
           {!sidebarOpen && <button type="button" onClick={() => setSidebarOpen(true)} aria-label="Open sidebar" title="Open sidebar (Ctrl+B)" aria-expanded="false" className="fixed left-4 top-4 z-30 hidden h-10 w-10 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] md:flex"><svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/></svg></button>}
           <AtlasLanding
             greeting={greeting}
@@ -1103,7 +1124,21 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
         isMobileOpen={isMobileNavOpen}
         onMobileClose={() => setIsMobileNavOpen(false)}
         historyItems={historyItems}
+        activeConversationId={conversationId}
         onSelectHistoryItem={handleSelectConversation}
+        onDeleteHistoryItem={handleDeleteConversation}
+        currentUser={currentUser}
+        onOpenAuth={(mode) => {
+          if (onNavigateAuth) {
+            onNavigateAuth(mode || 'signin');
+            return;
+          }
+          setAuthPromptReason('');
+          setAuthModalMode(mode || 'signin');
+          setAuthModalOpen(true);
+        }}
+        onSignOut={handleSignOutAccount}
+        onRenameUser={handleRenameUser}
         backendConnected={backendConnected}
         connectionState={connectionState}
         theme={theme}
@@ -1120,6 +1155,27 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
           
           {/* 2. Center Workspace Area (Flexible width) */}
           <main className="flex-1 min-w-0 flex flex-col h-full overflow-hidden relative bg-[var(--bg-main)]">
+            <header className="md:hidden flex items-center justify-between px-3 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--surface)] shrink-0 z-20">
+              <button
+                type="button"
+                onClick={() => setIsMobileNavOpen(true)}
+                aria-label="Open menu"
+                className="h-9 w-9 rounded-lg flex items-center justify-center border border-[var(--border-subtle)] bg-[var(--bg-main)] text-[var(--text-main)]"
+              >
+                <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                  <path d="M4 6h16M4 12h16M4 18h16" />
+                </svg>
+              </button>
+              <span className="text-sm font-bold tracking-tight text-[var(--text-main)]">Atlas</span>
+              <button
+                type="button"
+                onClick={handleNewQuestion}
+                aria-label="New chat"
+                className="h-9 px-2.5 rounded-lg flex items-center gap-1 border border-[var(--border-subtle)] bg-[var(--bg-main)] text-xs font-medium text-[var(--text-main)]"
+              >
+                <span>+ New</span>
+              </button>
+            </header>
             
             {/* View Switching based on activeNav destination */}
             {activeNav === 'research' && (

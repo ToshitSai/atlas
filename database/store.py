@@ -887,10 +887,8 @@ class ResearchStore:
         if self.repo is not None and self._db_healthy:
             try:
                 if self.repo.conversation_owned_by(full_sid, owner_id) or self.repo.conversation_owned_by(conversation_id, owner_id):
-                    with self.repo.db.connection() as conn:
-                        conn.execute("DELETE FROM messages WHERE conversation_id IN (%s, %s)", (full_sid, conversation_id))
-                        conn.execute("DELETE FROM conversations WHERE id IN (%s, %s)", (full_sid, conversation_id))
-                        conn.commit()
+                    self.repo._execute("DELETE FROM messages WHERE conversation_id IN (%s, %s)", (full_sid, conversation_id))
+                    self.repo._execute("DELETE FROM conversations WHERE id IN (%s, %s)", (full_sid, conversation_id))
                     deleted = True
             except Exception as e:
                 print(f"[STORE DB WARNING] delete_conversation error_type={type(e).__name__}")
@@ -932,17 +930,15 @@ class ResearchStore:
     def _kv_load_users(self) -> Dict[str, Dict[str, Any]]:
         if self.repo is not None and self._db_healthy:
             try:
-                with self.repo.db.connection() as conn:
-                    cur = conn.execute(
-                        "SELECT value FROM kv_store WHERE namespace = %s AND key = %s",
-                        ("auth", "atlas_auth_users"),
-                    )
-                    row = cur.fetchone()
-                    if row:
-                        val = row[0] if isinstance(row, (list, tuple)) else row.get("value")
-                        data = json.loads(val) if isinstance(val, str) else val
-                        if isinstance(data, dict):
-                            return data
+                row = self.repo._query_one(
+                    "SELECT value FROM kv_store WHERE namespace = %s AND key = %s",
+                    ("auth", "atlas_auth_users"),
+                )
+                if row:
+                    val = row[0] if isinstance(row, (list, tuple)) else row.get("value")
+                    data = json.loads(val) if isinstance(val, str) else val
+                    if isinstance(data, dict):
+                        return data
             except Exception as e:
                 print(f"[AUTH KV LOAD WARNING] error_type={type(e).__name__}")
         return dict(self.data.get("users") or {})
@@ -953,13 +949,11 @@ class ResearchStore:
         if self.repo is not None and self._db_healthy:
             try:
                 payload = json.dumps(users)
-                with self.repo.db.connection() as conn:
-                    conn.execute(
-                        "INSERT INTO kv_store (namespace, key, value) VALUES (%s, %s, %s::jsonb) "
-                        "ON CONFLICT (namespace, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
-                        ("auth", "atlas_auth_users", payload),
-                    )
-                    conn.commit()
+                self.repo._execute(
+                    "INSERT INTO kv_store (namespace, key, value) VALUES (%s, %s, %s::jsonb) "
+                    "ON CONFLICT (namespace, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+                    ("auth", "atlas_auth_users", payload),
+                )
             except Exception as e:
                 print(f"[AUTH KV SAVE WARNING] error_type={type(e).__name__}")
 
@@ -1017,27 +1011,25 @@ class ResearchStore:
                 return self._public_user(record)
             if self.repo is not None and self._db_healthy:
                 try:
-                    with self.repo.db.connection() as conn:
-                        cur = conn.execute(
-                            "SELECT external_id, email, name, created_at FROM users WHERE external_id = %s",
-                            (user_id,),
-                        )
-                        row = cur.fetchone()
-                        if row:
-                            ext_id = row[0] if isinstance(row, (list, tuple)) else row.get("external_id")
-                            email = row[1] if isinstance(row, (list, tuple)) else row.get("email")
-                            name = row[2] if isinstance(row, (list, tuple)) else row.get("name")
-                            created = row[3] if isinstance(row, (list, tuple)) else row.get("created_at")
-                            recovered = {
-                                "id": ext_id or user_id,
-                                "email": email or "",
-                                "displayName": name or (email.split("@")[0] if email else "Researcher"),
-                                "authProvider": "google" if not email else "oauth",
-                                "createdAt": created.isoformat() if hasattr(created, "isoformat") else created,
-                            }
-                            users[user_id] = recovered
-                            self._kv_save_users(users)
-                            return self._public_user(recovered)
+                    row = self.repo._query_one(
+                        "SELECT external_id, email, name, created_at FROM users WHERE external_id = %s",
+                        (user_id,),
+                    )
+                    if row:
+                        ext_id = row[0] if isinstance(row, (list, tuple)) else row.get("external_id")
+                        email = row[1] if isinstance(row, (list, tuple)) else row.get("email")
+                        name = row[2] if isinstance(row, (list, tuple)) else row.get("name")
+                        created = row[3] if isinstance(row, (list, tuple)) else row.get("created_at")
+                        recovered = {
+                            "id": ext_id or user_id,
+                            "email": email or "",
+                            "displayName": name or (email.split("@")[0] if email else "Researcher"),
+                            "authProvider": "google" if not email else "oauth",
+                            "createdAt": created.isoformat() if hasattr(created, "isoformat") else created,
+                        }
+                        users[user_id] = recovered
+                        self._kv_save_users(users)
+                        return self._public_user(recovered)
                 except Exception as e:
                     print(f"[AUTH USER FALLBACK WARNING] error_type={type(e).__name__}")
             return None
@@ -1118,12 +1110,10 @@ class ResearchStore:
             self._kv_save_users(users)
             if self.repo is not None and self._db_healthy:
                 try:
-                    with self.repo.db.connection() as conn:
-                        conn.execute(
-                            "UPDATE users SET name = %s WHERE external_id = %s",
-                            (clean_name, user_id),
-                        )
-                        conn.commit()
+                    self.repo._execute(
+                        "UPDATE users SET name = %s WHERE external_id = %s",
+                        (clean_name, user_id),
+                    )
                 except Exception:
                     pass
             return self._public_user(record)

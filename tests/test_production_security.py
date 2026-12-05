@@ -447,33 +447,20 @@ def test_kv_auth_persistence_uses_namespace_and_key():
     fake_store.save = MagicMock()
 
     executed = []
-
-    class _FakeConn:
-        def execute(self, sql, params=()):
-            executed.append((sql, params))
-            cur = MagicMock()
-            cur.fetchone.return_value = ('{"usr-123": {"id": "usr-123", "email": "a@b.com", "displayName": "Alice"}}',)
-            return cur
-
-        def commit(self):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
     fake_store.repo = MagicMock()
-    fake_store.repo.db.connection.return_value = _FakeConn()
+    fake_store.repo._execute.side_effect = lambda sql, params=(): executed.append(("exec", sql, params)) or []
+    fake_store.repo._query_one.side_effect = lambda sql, params=(): (
+        executed.append(("one", sql, params))
+        or ('{"usr-123": {"id": "usr-123", "email": "a@b.com", "displayName": "Alice"}}',)
+    )
 
     fake_store._kv_save_users({"usr-123": {"id": "usr-123", "email": "a@b.com", "displayName": "Alice"}})
-    save_sql, save_params = executed[0]
+    _, save_sql, save_params = executed[0]
     assert "namespace" in save_sql and "ON CONFLICT (namespace, key)" in save_sql
     assert save_params[0] == "auth" and save_params[1] == "atlas_auth_users"
 
     loaded = fake_store._kv_load_users()
-    load_sql, load_params = executed[1]
+    _, load_sql, load_params = executed[1]
     assert "WHERE namespace = %s AND key = %s" in load_sql
     assert load_params == ("auth", "atlas_auth_users")
     assert loaded["usr-123"]["displayName"] == "Alice"
