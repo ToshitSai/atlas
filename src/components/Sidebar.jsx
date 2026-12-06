@@ -263,6 +263,16 @@ export default function Sidebar(props) {
 
   var activeSection = propActiveNav || localNav;
   var isDark = propTheme ? propTheme === "dark" : localDark;
+  var visibleHistory = currentUser ? historyItems.slice(0, 6) : [];
+  var userDisplayName = (currentUser && currentUser.displayName) || "TOSHIT SAI GALAM";
+  var userEmail = (currentUser && currentUser.email) || "";
+  var userInitial = String(userDisplayName || "A").trim().charAt(0).toUpperCase() || "A";
+  var navItems = [
+    { id: "research", label: "Research", icon: IconMicroscope },
+    { id: "history", label: "History", icon: IconClock },
+    { id: "training", label: "Model Training", icon: IconPulseChart },
+    { id: "settings", label: "Settings", icon: IconSettingsWrench },
+  ];
 
   if (!isOpen && !isMobileOpen) {
     return (
@@ -510,18 +520,6 @@ export default function Sidebar(props) {
       e.currentTarget.style.transform = "translateY(0)";
     }
   }
-
-  var visibleHistory = currentUser ? historyItems.slice(0, 6) : [];
-  var userDisplayName = (currentUser && currentUser.displayName) || "TOSHIT SAI GALAM";
-  var userEmail = (currentUser && currentUser.email) || "";
-  var userInitial = String(userDisplayName || "A").trim().charAt(0).toUpperCase() || "A";
-
-  var navItems = [
-    { id: "research", label: "Research", icon: IconMicroscope },
-    { id: "history", label: "History", icon: IconClock },
-    { id: "training", label: "Model Training", icon: IconPulseChart },
-    { id: "settings", label: "Settings", icon: IconSettingsWrench },
-  ];
 
   var panel = (
     <motion.aside
