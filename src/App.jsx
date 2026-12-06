@@ -1213,6 +1213,11 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
             confidenceChecking={confidenceChecking}
             onEditMessage={handleEditMessage}
             onRetry={(q) => handleSendQuestion(q, undefined, { deepResearch: false })}
+            selectedModel={selectedModel}
+            onSelectModel={(m) => {
+              setSelectedModel(m);
+              try { localStorage.setItem('atlas-model', m); } catch {}
+            }}
           />
         </main>
         <SettingsModal
