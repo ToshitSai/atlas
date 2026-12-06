@@ -128,7 +128,7 @@ const STAGE_NAME_MAP = {
 // circles next to a completion header.
 const DATASET_DEPENDENT_STAGES = [5, 6, 7, 8, 10, 11, 12];
 
-function WorkspaceApp({ onSignOut, onNavigateAuth }) {
+function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
   useEffect(() => {
     if (globalThis.__ATLAS_BUILD_VERSION_LOGGED__) return;
     globalThis.__ATLAS_BUILD_VERSION_LOGGED__ = true;
@@ -220,8 +220,11 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
   // Session History List & Account State
   const [historyItems, setHistoryItems] = useState([]);
   const [historyLoadState, setHistoryLoadState] = useState('idle');
-  const [currentUser, setCurrentUser] = useState(null);
-  const [authResolved, setAuthResolved] = useState(false);
+  const [currentUser, setCurrentUser] = useState(initialUser || null);
+  const [authResolved, setAuthResolved] = useState(Boolean(initialUser));
+  const [selectedModel, setSelectedModel] = useState(() => {
+    try { return localStorage.getItem('atlas-model') || 'Atlas Research (Gen-4 Local)'; } catch { return 'Atlas Research (Gen-4 Local)'; }
+  });
   const authEpochRef = useRef(0);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState('signin');
@@ -303,14 +306,41 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
   useEffect(() => {
     let cancelled = false;
     const requestEpoch = authEpochRef.current;
+    if (initialUser) {
+      setCurrentUser(initialUser);
+      setAuthResolved(true);
+      refreshConversations(initialUser);
+      try {
+        const pendingRaw = sessionStorage.getItem('atlas_pending_prompt');
+        if (pendingRaw) {
+          sessionStorage.removeItem('atlas_pending_prompt');
+          const pending = JSON.parse(pendingRaw);
+          if (pending?.queryText) {
+            setTimeout(() => handleSendQuestion(pending.queryText, undefined, pending.actualOptions || {}, true), 50);
+          }
+        }
+      } catch { /* ignore */ }
+    }
     fetchCurrentUser().then((res) => {
       if (cancelled || requestEpoch !== authEpochRef.current) return;
       const resolvedUser = res?.user || null;
-      setCurrentUser(resolvedUser);
-      setAuthResolved(true);
       if (resolvedUser) {
+        setCurrentUser(resolvedUser);
+        setAuthResolved(true);
         refreshConversations(resolvedUser);
-      } else {
+        try {
+          const pendingRaw = sessionStorage.getItem('atlas_pending_prompt');
+          if (pendingRaw) {
+            sessionStorage.removeItem('atlas_pending_prompt');
+            const pending = JSON.parse(pendingRaw);
+            if (pending?.queryText) {
+              setTimeout(() => handleSendQuestion(pending.queryText, undefined, pending.actualOptions || {}, true), 50);
+            }
+          }
+        } catch { /* ignore */ }
+      } else if (!initialUser) {
+        setCurrentUser(null);
+        setAuthResolved(true);
         setHistoryItems([]);
         setHistoryLoadState('idle');
         clearLocalHistory();
@@ -478,8 +508,19 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
           : String(queryText || ''));
 
     if (!rawQuery.trim() || sendingRef.current) return;
+    if (actualOptions?.model) {
+      setSelectedModel(actualOptions.model);
+      try { localStorage.setItem('atlas-model', actualOptions.model); } catch {}
+    }
     if (!bypassAuthCheck && !currentUser) {
       pendingChatRequestRef.current = { queryText, rawOptions: onSuccess, actualOptions };
+      try {
+        sessionStorage.setItem('atlas_pending_prompt', JSON.stringify({ queryText: rawQuery.trim(), actualOptions }));
+      } catch { /* ignore */ }
+      if (onNavigateAuth) {
+        onNavigateAuth('signin');
+        return;
+      }
       setAuthPromptReason('Please sign in or create an account to chat with Atlas.');
       setAuthModalMode('signin');
       setAuthModalOpen(true);
@@ -1015,7 +1056,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
     history: 'Session History',
   };
 
-  if (activeNav === 'research' && authResolved && !currentUser && conversationTurns.length === 0) {
+  if (activeNav === 'research' && conversationTurns.length === 0) {
     return (
       <div className="flex h-screen w-screen bg-[var(--bg-main)] text-[var(--text-main)] font-sans overflow-hidden select-none">
         <Sidebar
@@ -1050,6 +1091,13 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
         />
         <div className="flex-1 min-w-0 h-screen overflow-hidden relative">
           <AtlasHomeScreen
+            currentUser={currentUser}
+            selectedModel={selectedModel}
+            onSelectModel={(m) => {
+              setSelectedModel(m);
+              try { localStorage.setItem('atlas-model', m); } catch {}
+            }}
+            onOpenMobileMenu={() => setIsMobileNavOpen(true)}
             onLogIn={() => onNavigateAuth ? onNavigateAuth('signin') : setAuthModalOpen(true)}
             onSignUp={() => onNavigateAuth ? onNavigateAuth('signup') : setAuthModalOpen(true)}
             onSubmitQuery={(q, opts) => handleSendQuestion(q, undefined, opts)}
@@ -1076,6 +1124,14 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
           historyItems={historyItems}
           onExportHistory={handleExportHistory}
           onClearLocalCache={clearLocalHistory}
+        />
+        <AuthModal
+          isOpen={authModalOpen}
+          initialMode={authModalMode}
+          promptReason={authPromptReason}
+          onClose={() => { setAuthModalOpen(false); setAuthPromptReason(''); }}
+          onSignIn={handleSignIn}
+          onSignUp={handleSignUp}
         />
       </div>
     );
@@ -1438,6 +1494,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
 
 export default function App() {
   const [currentPath, setCurrentPath] = useState(window.location.pathname);
+  const [sessionUser, setSessionUser] = useState(null);
 
   useEffect(() => {
     const handlePopState = () => setCurrentPath(window.location.pathname);
@@ -1463,6 +1520,7 @@ export default function App() {
   };
 
   const handleSignOut = () => {
+    setSessionUser(null);
     navigateTo('/atlas');
   };
 
@@ -1481,8 +1539,16 @@ export default function App() {
         initialMode={initialMode}
         initialError={errorMessages[urlErrorCode] || ''}
         onModeChange={(nextMode) => navigateTo(nextMode === 'signup' ? '/signup' : '/signin')}
-        onSignIn={({ email, password }) => signInAccount({ email, password })}
-        onSignUp={({ email, password, name }) => signUpAccount({ email, password, name })}
+        onSignIn={async ({ email, password }) => {
+          const res = await signInAccount({ email, password });
+          if (res?.user) setSessionUser(res.user);
+          return res;
+        }}
+        onSignUp={async ({ email, password, name }) => {
+          const res = await signUpAccount({ email, password, name });
+          if (res?.user) setSessionUser(res.user);
+          return res;
+        }}
         onGoogleSignIn={async () => {
           const cfg = await fetchGoogleAuthConfig();
           if (!cfg?.enabled) {
@@ -1498,6 +1564,7 @@ export default function App() {
 
   return (
     <WorkspaceApp
+      initialUser={sessionUser}
       onSignOut={handleSignOut}
       onNavigateAuth={(mode) => navigateTo(mode === 'signup' ? '/signup' : '/signin')}
     />

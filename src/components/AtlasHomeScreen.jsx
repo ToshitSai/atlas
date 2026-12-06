@@ -143,9 +143,13 @@ function IconMicroscope(props) {
 
 export default function AtlasHomeScreen(props) {
   var safeProps = props || {};
+  var currentUser = safeProps.currentUser || null;
+  var propSelectedModel = safeProps.selectedModel;
+  var onSelectModel = safeProps.onSelectModel;
   var onLogIn = safeProps.onLogIn;
   var onSignUp = safeProps.onSignUp;
   var onSubmitQuery = safeProps.onSubmitQuery;
+  var onOpenMobileMenu = safeProps.onOpenMobileMenu;
 
   var queryState = useState("");
   var query = queryState[0];
@@ -163,9 +167,16 @@ export default function AtlasHomeScreen(props) {
   var modeMenuOpen = modeMenuState[0];
   var setModeMenuOpen = modeMenuState[1];
 
-  var modelState = useState("Atlas Research (Gen-4 Local)");
-  var selectedModel = modelState[0];
-  var setSelectedModel = modelState[1];
+  var modelState = useState(propSelectedModel || "Atlas Research (Gen-4 Local)");
+  var localSelectedModel = modelState[0];
+  var setLocalSelectedModel = modelState[1];
+  var selectedModel = propSelectedModel || localSelectedModel;
+  function setSelectedModel(nextModel) {
+    setLocalSelectedModel(nextModel);
+    if (typeof onSelectModel === "function") {
+      onSelectModel(nextModel);
+    }
+  }
 
   var modelMenuState = useState(false);
   var modelMenuOpen = modelMenuState[0];
@@ -368,7 +379,31 @@ export default function AtlasHomeScreen(props) {
           zIndex: 2,
         }}
       >
-        <div style={{ position: "relative" }}>
+        <div style={{ position: "relative", display: "flex", alignItems: "center", gap: 8 }}>
+          {typeof onOpenMobileMenu === "function" && (
+            <button
+              type="button"
+              aria-label="Open menu"
+              onClick={onOpenMobileMenu}
+              className="md:hidden"
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 10,
+                border: "1px solid " + TOKENS.line,
+                backgroundColor: TOKENS.card,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+                color: TOKENS.ink,
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+            </button>
+          )}
           <motion.button
             type="button"
             whileHover={{ y: -1, backgroundColor: "rgba(0,0,0,0.035)" }}
@@ -506,50 +541,52 @@ export default function AtlasHomeScreen(props) {
           )}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <motion.button
-            type="button"
-            whileHover={{ y: -1 }}
-            whileTap={{ scale: 0.97 }}
-            onClick={function () {
-              if (typeof onLogIn === "function") onLogIn();
-            }}
-            style={{
-              backgroundColor: TOKENS.ink,
-              color: TOKENS.yellow,
-              fontSize: 13,
-              fontWeight: 600,
-              borderRadius: 999,
-              padding: "9px 20px",
-              border: "none",
-              cursor: "pointer",
-              fontFamily: TOKENS.sans,
-            }}
-          >
-            Log in
-          </motion.button>
-          <motion.button
-            type="button"
-            whileHover={{ y: -1, backgroundColor: TOKENS.card }}
-            whileTap={{ scale: 0.97 }}
-            onClick={function () {
-              if (typeof onSignUp === "function") onSignUp();
-            }}
-            style={{
-              backgroundColor: "transparent",
-              border: "1px solid " + TOKENS.line,
-              color: TOKENS.ink,
-              fontSize: 13,
-              fontWeight: 500,
-              borderRadius: 999,
-              padding: "9px 20px",
-              cursor: "pointer",
-              fontFamily: TOKENS.sans,
-            }}
-          >
-            Sign up
-          </motion.button>
-        </div>
+        {!currentUser && (
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <motion.button
+              type="button"
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.97 }}
+              onClick={function () {
+                if (typeof onLogIn === "function") onLogIn();
+              }}
+              style={{
+                backgroundColor: TOKENS.ink,
+                color: TOKENS.yellow,
+                fontSize: 13,
+                fontWeight: 600,
+                borderRadius: 999,
+                padding: "9px 20px",
+                border: "none",
+                cursor: "pointer",
+                fontFamily: TOKENS.sans,
+              }}
+            >
+              Log in
+            </motion.button>
+            <motion.button
+              type="button"
+              whileHover={{ y: -1, backgroundColor: TOKENS.card }}
+              whileTap={{ scale: 0.97 }}
+              onClick={function () {
+                if (typeof onSignUp === "function") onSignUp();
+              }}
+              style={{
+                backgroundColor: "transparent",
+                border: "1px solid " + TOKENS.line,
+                color: TOKENS.ink,
+                fontSize: 13,
+                fontWeight: 500,
+                borderRadius: 999,
+                padding: "9px 20px",
+                cursor: "pointer",
+                fontFamily: TOKENS.sans,
+              }}
+            >
+              Sign up
+            </motion.button>
+          </div>
+        )}
       </header>
 
       {/* CENTER */}
