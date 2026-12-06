@@ -13,6 +13,7 @@ import TrainingDashboardView from './components/TrainingDashboardView';
 import SettingsModal from './components/SettingsModal';
 import AuthModal from './components/AuthModal';
 import AtlasLogin from './components/AtlasLogin';
+import AtlasHomeScreen from './components/AtlasHomeScreen';
 import AtlasLanding from './components/AtlasLanding';
 import { getDynamicGreeting, ROTATING_PLACEHOLDERS } from './utils/greeting';
 
@@ -1013,6 +1014,16 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
     reports: 'Scientific Reports',
     history: 'Session History',
   };
+
+  if (activeNav === 'research' && authResolved && !currentUser && conversationTurns.length === 0) {
+    return (
+      <AtlasHomeScreen
+        onLogIn={() => onNavigateAuth ? onNavigateAuth('signin') : setAuthModalOpen(true)}
+        onSignUp={() => onNavigateAuth ? onNavigateAuth('signup') : setAuthModalOpen(true)}
+        onSubmitQuery={(q, opts) => handleSendQuestion(q, undefined, opts)}
+      />
+    );
+  }
 
   if (activeNav === 'research') {
     return (
