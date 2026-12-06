@@ -129,7 +129,7 @@ export default function TrainingDashboardView() {
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--text-main)]">
                 Qwen Fine-Tuning & Model Dashboard
               </h1>
-              <span className="px-2.5 py-0.5 text-[11px] rounded-full bg-[#FCF7DF] text-[#B8890A] border border-[#F0E2A8] font-mono font-semibold">
+              <span className="px-2.5 py-0.5 text-[11px] rounded-full bg-[var(--text-main)] text-[#FFD800] font-mono font-semibold">
                 Gen 3 Active
               </span>
             </div>
@@ -229,7 +229,7 @@ export default function TrainingDashboardView() {
           <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-5 shadow-xs space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-mono font-semibold tracking-wider uppercase text-[var(--text-muted)]">Hardware & CUDA Engine</h2>
-              <span className="px-2.5 py-0.5 text-[11px] rounded-full bg-[#FCF7DF] text-[#B8890A] border border-[#F0E2A8] font-mono font-medium">RTX 5050 Laptop</span>
+              <span className="px-2.5 py-0.5 text-[11px] rounded-full bg-[var(--surface-alt)] text-[var(--text-main)] border border-[var(--border-subtle)] font-mono font-medium">RTX 5050 Laptop</span>
             </div>
             <div className="space-y-3 text-sm">
               <div className="flex justify-between py-1.5 border-b border-[var(--border-subtle)]/70">
@@ -304,7 +304,7 @@ export default function TrainingDashboardView() {
           <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-5 shadow-xs space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-mono font-semibold tracking-wider uppercase text-[var(--text-muted)]">Multi-Source Dataset Mixture</h2>
-              <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-[#FCF7DF] text-[#B8890A] border border-[#F0E2A8] font-mono">
+              <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--surface-alt)] text-[var(--text-main)] border border-[var(--border-subtle)] font-mono">
                 {selectedGen === 'gen1' ? '3 Hub Repos' : 'All 9 Hub Repos Covered'}
               </span>
             </div>
@@ -376,7 +376,7 @@ export default function TrainingDashboardView() {
         <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-5 shadow-xs space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-xs font-mono font-semibold tracking-wider uppercase text-[var(--text-muted)]">Local Inference Server Status</h2>
-            <span className={`px-2.5 py-0.5 text-[11px] rounded-full font-mono border ${localServer?.status === 'healthy' ? 'bg-[#FCF7DF] text-[#B8890A] border-[#F0E2A8]' : 'bg-[var(--surface-alt)] text-[var(--text-secondary)] border-[var(--border-subtle)]'}`}>
+            <span className={`px-2.5 py-0.5 text-[11px] rounded-full font-mono border ${localServer?.status === 'healthy' ? 'bg-[var(--text-main)] text-[#FFD800] border-[var(--text-main)]' : 'bg-[var(--surface-alt)] text-[var(--text-secondary)] border-[var(--border-subtle)]'}`}>
               {localServer?.status === 'healthy' ? 'Online (Port 8001)' : 'Standby / Offline'}
             </span>
           </div>
