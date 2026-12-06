@@ -1017,11 +1017,67 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
 
   if (activeNav === 'research' && authResolved && !currentUser && conversationTurns.length === 0) {
     return (
-      <AtlasHomeScreen
-        onLogIn={() => onNavigateAuth ? onNavigateAuth('signin') : setAuthModalOpen(true)}
-        onSignUp={() => onNavigateAuth ? onNavigateAuth('signup') : setAuthModalOpen(true)}
-        onSubmitQuery={(q, opts) => handleSendQuestion(q, undefined, opts)}
-      />
+      <div className="flex h-screen w-screen bg-[var(--bg-main)] text-[var(--text-main)] font-sans overflow-hidden select-none">
+        <Sidebar
+          activeNav={activeNav}
+          onSelectNav={handleSelectNav}
+          onNewQuestion={handleNewQuestion}
+          onOpenSettings={() => setIsSettingsOpen(true)}
+          isMobileOpen={isMobileNavOpen}
+          onMobileClose={() => setIsMobileNavOpen(false)}
+          historyItems={historyItems}
+          activeConversationId={conversationId}
+          onSelectHistoryItem={handleSelectConversation}
+          onDeleteHistoryItem={handleDeleteConversation}
+          currentUser={currentUser}
+          onOpenAuth={(mode) => {
+            if (onNavigateAuth) {
+              onNavigateAuth(mode || 'signin');
+              return;
+            }
+            setAuthPromptReason('');
+            setAuthModalMode(mode || 'signin');
+            setAuthModalOpen(true);
+          }}
+          onSignOut={handleSignOutAccount}
+          onRenameUser={handleRenameUser}
+          backendConnected={backendConnected}
+          connectionState={connectionState}
+          theme={theme}
+          onThemeChange={() => setTheme((current) => current === 'system' ? 'light' : current === 'light' ? 'dark' : 'system')}
+          isOpen={sidebarOpen}
+          onToggleSidebar={() => setSidebarOpen((open) => !open)}
+        />
+        <div className="flex-1 min-w-0 h-screen overflow-hidden relative">
+          <AtlasHomeScreen
+            onLogIn={() => onNavigateAuth ? onNavigateAuth('signin') : setAuthModalOpen(true)}
+            onSignUp={() => onNavigateAuth ? onNavigateAuth('signup') : setAuthModalOpen(true)}
+            onSubmitQuery={(q, opts) => handleSendQuestion(q, undefined, opts)}
+          />
+        </div>
+        <SettingsModal
+          isOpen={isSettingsOpen}
+          onClose={() => setIsSettingsOpen(false)}
+          settings={sysSettings}
+          onSaveSettings={handleSaveSettings}
+          theme={theme}
+          onSetTheme={setTheme}
+          currentUser={currentUser}
+          onRenameUser={handleRenameUser}
+          onSignOut={handleSignOutAccount}
+          onOpenAuth={(mode) => {
+            if (onNavigateAuth) {
+              onNavigateAuth(mode || 'signin');
+              return;
+            }
+            setAuthModalMode(mode || 'signin');
+            setAuthModalOpen(true);
+          }}
+          historyItems={historyItems}
+          onExportHistory={handleExportHistory}
+          onClearLocalCache={clearLocalHistory}
+        />
+      </div>
     );
   }
 
@@ -1058,7 +1114,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
           isOpen={sidebarOpen}
           onToggleSidebar={() => setSidebarOpen((open) => !open)}
         />
-        <main className={`flex-1 min-w-0 h-screen overflow-hidden relative flex flex-col bg-[var(--bg-main)] ${!sidebarOpen ? 'md:pl-12' : ''}`} inert={isMobileNavOpen ? '' : undefined}>
+        <main className="flex-1 min-w-0 h-screen overflow-hidden relative flex flex-col bg-[var(--bg-main)]" inert={isMobileNavOpen ? '' : undefined}>
           <header className="md:hidden flex items-center justify-between px-3 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--surface)] shrink-0 z-20">
             <button
               type="button"
@@ -1080,7 +1136,6 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
               <span>+ New</span>
             </button>
           </header>
-          {!sidebarOpen && <button type="button" onClick={() => setSidebarOpen(true)} aria-label="Open sidebar" title="Open sidebar (Ctrl+B)" aria-expanded="false" className="fixed left-4 top-4 z-30 hidden h-10 w-10 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] md:flex"><svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/></svg></button>}
           <AtlasLanding
             greeting={greeting}
             onSendMessage={handleSendQuestion}

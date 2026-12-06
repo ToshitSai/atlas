@@ -5,6 +5,7 @@ var TOKENS = {
   sans: '"Inter","Segoe UI",-apple-system,system-ui,sans-serif',
   mono: '"SF Mono",ui-monospace,Menlo,monospace',
   bg: "#FAFAF9",
+  side: "#F4F4F2",
   card: "#FFFFFF",
   ink: "#0D0C0A",
   ink2: "#44403B",
@@ -49,6 +50,19 @@ var PHRASES = [
   "Which LoRA ranks generalize best?",
   "Find datasets for OOD evaluation\u2026",
   "Design an experiment for me\u2026",
+];
+
+var MODE_OPTIONS = [
+  { id: "auto", label: "Auto" },
+  { id: "thinking", label: "Thinking" },
+  { id: "fast", label: "Fast" },
+];
+
+var MODEL_OPTIONS = [
+  { id: "Atlas Research (Gen-4 Local)", label: "Atlas Research", tag: "Gen-4" },
+  { id: "Atlas Large", label: "Atlas Large", tag: "Frontier" },
+  { id: "Atlas Balanced", label: "Atlas Balanced", tag: "Frontier" },
+  { id: "Atlas Fast", label: "Atlas Fast", tag: "Frontier" },
 ];
 
 function getGreetingWords() {
@@ -109,9 +123,25 @@ export default function AtlasHomeScreen(props) {
   var query = queryState[0];
   var setQuery = queryState[1];
 
-  var deepState = useState(false);
-  var deepResearch = deepState[0];
-  var setDeepResearch = deepState[1];
+  var inputHeightState = useState(24);
+  var inputHeight = inputHeightState[0];
+  var setInputHeight = inputHeightState[1];
+
+  var modeState = useState("thinking");
+  var selectedMode = modeState[0];
+  var setSelectedMode = modeState[1];
+
+  var modeMenuState = useState(false);
+  var modeMenuOpen = modeMenuState[0];
+  var setModeMenuOpen = modeMenuState[1];
+
+  var modelState = useState("Atlas Research (Gen-4 Local)");
+  var selectedModel = modelState[0];
+  var setSelectedModel = modelState[1];
+
+  var modelMenuState = useState(false);
+  var modelMenuOpen = modelMenuState[0];
+  var setModelMenuOpen = modelMenuState[1];
 
   var phraseIdxState = useState(0);
   var phraseIdx = phraseIdxState[0];
@@ -124,10 +154,6 @@ export default function AtlasHomeScreen(props) {
   var deletingState = useState(false);
   var isDeleting = deletingState[0];
   var setIsDeleting = deletingState[1];
-
-  var infoBannerState = useState("");
-  var infoBanner = infoBannerState[0];
-  var setInfoBanner = infoBannerState[1];
 
   useEffect(function () {
     if (query) return undefined;
@@ -158,6 +184,15 @@ export default function AtlasHomeScreen(props) {
     };
   }, [query, phraseIdx, charIdx, isDeleting]);
 
+  function handleTextareaChange(e) {
+    var el = e.currentTarget;
+    setQuery(el.value);
+    el.style.height = "24px";
+    var nextHeight = Math.min(Math.max(el.scrollHeight, 24), 180);
+    el.style.height = nextHeight + "px";
+    setInputHeight(nextHeight);
+  }
+
   function handleSend(e) {
     if (e && typeof e.preventDefault === "function") {
       e.preventDefault();
@@ -170,7 +205,11 @@ export default function AtlasHomeScreen(props) {
       return;
     }
     if (typeof onSubmitQuery === "function") {
-      onSubmitQuery(trimmed, { deepResearch: deepResearch });
+      onSubmitQuery(trimmed, {
+        deepResearch: selectedMode === "thinking",
+        mode: selectedMode,
+        model: selectedModel,
+      });
     } else if (typeof onLogIn === "function") {
       onLogIn();
     }
@@ -178,12 +217,16 @@ export default function AtlasHomeScreen(props) {
 
   var greetingWords = getGreetingWords();
   var typedPlaceholder = (PHRASES[phraseIdx] || "").slice(0, charIdx);
+  var currentModeObj = MODE_OPTIONS.find(function (m) { return m.id === selectedMode; }) || MODE_OPTIONS[1];
+  var currentModelObj = MODEL_OPTIONS.find(function (m) { return m.id === selectedModel; }) || MODEL_OPTIONS[0];
+  var isMultiline = inputHeight > 32;
 
   return (
     <div
       style={{
-        height: "100vh",
-        width: "100vw",
+        height: "100%",
+        minHeight: "100vh",
+        width: "100%",
         display: "flex",
         flexDirection: "column",
         position: "relative",
@@ -271,77 +314,146 @@ export default function AtlasHomeScreen(props) {
           alignItems: "center",
           justifyContent: "space-between",
           position: "relative",
-          zIndex: 1,
+          zIndex: 2,
         }}
       >
-        <motion.button
-          type="button"
-          whileHover={{ y: -1, backgroundColor: "rgba(0,0,0,0.035)" }}
-          style={{
-            border: "none",
-            background: "transparent",
-            borderRadius: 12,
-            padding: "8px 12px",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 10,
-            cursor: "pointer",
-            fontFamily: TOKENS.sans,
-          }}
-        >
-          <div
+        <div style={{ position: "relative" }}>
+          <motion.button
+            type="button"
+            whileHover={{ y: -1, backgroundColor: "rgba(0,0,0,0.035)" }}
+            onClick={function () {
+              setModelMenuOpen(!modelMenuOpen);
+              setModeMenuOpen(false);
+            }}
             style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(3, 9px)",
-              gap: 3,
+              border: "none",
+              background: "transparent",
+              borderRadius: 12,
+              padding: "8px 12px",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 10,
+              cursor: "pointer",
+              fontFamily: TOKENS.sans,
             }}
           >
-            {LOGO_TILES.map(function (tileColor, i) {
-              return (
-                <div key={i} style={{ width: 9, height: 9 }}>
-                  <motion.div
-                    animate={{
-                      scale: [1, 0.72, 1],
-                      opacity: [1, 0.5, 1],
-                    }}
-                    transition={{
-                      duration: 2.6,
-                      repeat: Infinity,
-                      ease: "easeInOut",
-                      delay: i * 0.35,
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(3, 9px)",
+                gap: 3,
+              }}
+            >
+              {LOGO_TILES.map(function (tileColor, i) {
+                return (
+                  <div key={i} style={{ width: 9, height: 9 }}>
+                    <motion.div
+                      animate={{
+                        scale: [1, 0.72, 1],
+                        opacity: [1, 0.5, 1],
+                      }}
+                      transition={{
+                        duration: 2.6,
+                        repeat: Infinity,
+                        ease: "easeInOut",
+                        delay: i * 0.35,
+                      }}
+                      style={{
+                        width: 9,
+                        height: 9,
+                        backgroundColor: tileColor,
+                        borderRadius: 1,
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+            <span
+              style={{
+                fontSize: 15.5,
+                fontWeight: 700,
+                color: TOKENS.ink,
+                letterSpacing: "-0.01em",
+              }}
+            >
+              {currentModelObj.label}
+            </span>
+            <span
+              style={{
+                fontFamily: TOKENS.mono,
+                fontSize: 10,
+                color: TOKENS.ink3,
+              }}
+            >
+              {currentModelObj.tag}
+            </span>
+            <IconChevronDown size={12} color={TOKENS.ink3} />
+          </motion.button>
+
+          {modelMenuOpen && (
+            <div
+              role="listbox"
+              aria-label="Select AI Model"
+              style={{
+                position: "absolute",
+                top: "100%",
+                left: 0,
+                marginTop: 6,
+                width: 240,
+                backgroundColor: TOKENS.card,
+                border: "1px solid " + TOKENS.line,
+                borderRadius: 16,
+                padding: 6,
+                boxShadow: "0 12px 30px rgba(20,18,10,0.1)",
+                zIndex: 20,
+              }}
+            >
+              {MODEL_OPTIONS.map(function (opt) {
+                var active = opt.id === selectedModel;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onClick={function () {
+                      setSelectedModel(opt.id);
+                      setModelMenuOpen(false);
                     }}
                     style={{
-                      width: 9,
-                      height: 9,
-                      backgroundColor: tileColor,
-                      borderRadius: 1,
+                      width: "100%",
+                      border: "none",
+                      borderRadius: 10,
+                      padding: "9px 12px",
+                      backgroundColor: active ? TOKENS.side : "transparent",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      cursor: "pointer",
+                      fontFamily: TOKENS.sans,
+                      fontSize: 13,
+                      fontWeight: active ? 600 : 500,
+                      color: TOKENS.ink,
+                      textAlign: "left",
                     }}
-                  />
-                </div>
-              );
-            })}
-          </div>
-          <span
-            style={{
-              fontSize: 15.5,
-              fontWeight: 700,
-              color: TOKENS.ink,
-              letterSpacing: "-0.01em",
-            }}
-          >
-            Atlas Research
-          </span>
-          <span
-            style={{
-              fontFamily: TOKENS.mono,
-              fontSize: 10,
-              color: TOKENS.ink3,
-            }}
-          >
-            Gen-4
-          </span>
-          <IconChevronDown size={12} color={TOKENS.ink3} />
-        </motion.button>
+                  >
+                    <span>{opt.label}</span>
+                    <span
+                      style={{
+                        fontFamily: TOKENS.mono,
+                        fontSize: 10,
+                        color: TOKENS.ink3,
+                      }}
+                    >
+                      {opt.tag}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <motion.button
@@ -452,7 +564,7 @@ export default function AtlasHomeScreen(props) {
           />
         </h1>
 
-        {/* 2) Search Bar Container */}
+        {/* 2) Auto-growing Search Bar Container */}
         <motion.div
           initial={{ opacity: 0, y: 22 }}
           animate={{ opacity: 1, y: 0 }}
@@ -465,7 +577,8 @@ export default function AtlasHomeScreen(props) {
           style={{
             marginTop: 38,
             width: "100%",
-            maxWidth: 560,
+            maxWidth: 600,
+            position: "relative",
           }}
         >
           <form
@@ -478,13 +591,13 @@ export default function AtlasHomeScreen(props) {
             }}
             style={{
               display: "flex",
-              alignItems: "center",
+              alignItems: isMultiline ? "flex-end" : "center",
               backgroundColor: TOKENS.card,
               border: "1px solid " + TOKENS.line,
-              borderRadius: 999,
-              padding: "8px 8px 8px 14px",
+              borderRadius: isMultiline ? 24 : 999,
+              padding: isMultiline ? "12px 10px 12px 14px" : "8px 8px 8px 14px",
               boxShadow: "0 10px 34px rgba(20,18,10,0.07)",
-              transition: "border-color 180ms ease",
+              transition: "border-color 180ms ease, border-radius 180ms ease",
               boxSizing: "border-box",
             }}
           >
@@ -509,12 +622,13 @@ export default function AtlasHomeScreen(props) {
                 cursor: "pointer",
                 color: TOKENS.ink2,
                 flexShrink: 0,
+                marginBottom: isMultiline ? 4 : 0,
               }}
             >
               <IconPlus size={15} color={TOKENS.ink2} />
             </motion.button>
 
-            {/* b) Input area with live typewriter placeholder */}
+            {/* b) Auto-growing textarea with live typewriter placeholder */}
             <div
               style={{
                 flex: 1,
@@ -533,6 +647,7 @@ export default function AtlasHomeScreen(props) {
                     position: "absolute",
                     left: 12,
                     right: 12,
+                    top: 0,
                     display: "flex",
                     alignItems: "center",
                     fontSize: 14.5,
@@ -540,6 +655,7 @@ export default function AtlasHomeScreen(props) {
                     pointerEvents: "none",
                     whiteSpace: "nowrap",
                     overflow: "hidden",
+                    height: 24,
                   }}
                 >
                   <span>{typedPlaceholder}</span>
@@ -557,12 +673,16 @@ export default function AtlasHomeScreen(props) {
                   </motion.span>
                 </div>
               )}
-              <input
-                type="text"
+              <textarea
+                rows={1}
                 aria-label="Ask Atlas"
                 value={query}
-                onChange={function (e) {
-                  setQuery(e.target.value);
+                onChange={handleTextareaChange}
+                onKeyDown={function (e) {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSend(e);
+                  }
                 }}
                 style={{
                   width: "100%",
@@ -573,44 +693,107 @@ export default function AtlasHomeScreen(props) {
                   color: TOKENS.ink,
                   fontFamily: TOKENS.sans,
                   lineHeight: "24px",
-                  height: 24,
+                  height: inputHeight,
+                  maxHeight: 180,
+                  resize: "none",
+                  overflowY: inputHeight >= 180 ? "auto" : "hidden",
+                  padding: 0,
+                  margin: 0,
                 }}
               />
             </div>
 
-            {/* c) Deep Research pill */}
-            <button
-              type="button"
-              onClick={function () {
-                setDeepResearch(!deepResearch);
-              }}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                padding: "6px 11px",
-                borderRadius: 999,
-                backgroundColor: deepResearch ? TOKENS.chip : "transparent",
-                border: "1px solid " + (deepResearch ? TOKENS.activeBorder : "transparent"),
-                color: deepResearch ? TOKENS.ink : TOKENS.mutedPill,
-                fontSize: 12.5,
-                fontWeight: 500,
-                cursor: "pointer",
-                transition: "all 0.25s ease",
-                flexShrink: 0,
-                fontFamily: TOKENS.sans,
-              }}
-            >
-              <IconMicroscope
-                size={13}
-                color={deepResearch ? TOKENS.amber : TOKENS.mutedPill}
-              />
-              <span>Deep Research</span>
-              <IconChevronDown
-                size={11}
-                color={deepResearch ? TOKENS.ink2 : TOKENS.mutedPill}
-              />
-            </button>
+            {/* c) Mode Selector pill (Auto / Thinking / Fast) */}
+            <div style={{ position: "relative", flexShrink: 0, marginBottom: isMultiline ? 2 : 0 }}>
+              <button
+                type="button"
+                aria-haspopup="listbox"
+                aria-expanded={modeMenuOpen}
+                onClick={function () {
+                  setModeMenuOpen(!modeMenuOpen);
+                  setModelMenuOpen(false);
+                }}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  padding: "6px 11px",
+                  borderRadius: 999,
+                  backgroundColor: selectedMode === "thinking" ? TOKENS.chip : TOKENS.side,
+                  border: "1px solid " + (selectedMode === "thinking" ? TOKENS.activeBorder : TOKENS.line),
+                  color: TOKENS.ink,
+                  fontSize: 12.5,
+                  fontWeight: 500,
+                  cursor: "pointer",
+                  transition: "all 0.25s ease",
+                  fontFamily: TOKENS.sans,
+                }}
+              >
+                <IconMicroscope
+                  size={13}
+                  color={selectedMode === "thinking" ? TOKENS.amber : TOKENS.ink2}
+                />
+                <span>{currentModeObj.label}</span>
+                <IconChevronDown size={11} color={TOKENS.ink2} />
+              </button>
+
+              {modeMenuOpen && (
+                <div
+                  role="listbox"
+                  aria-label="Response mode"
+                  style={{
+                    position: "absolute",
+                    bottom: "100%",
+                    right: 0,
+                    marginBottom: 8,
+                    width: 170,
+                    backgroundColor: TOKENS.card,
+                    border: "1px solid " + TOKENS.line,
+                    borderRadius: 16,
+                    padding: 6,
+                    boxShadow: "0 12px 30px rgba(20,18,10,0.1)",
+                    zIndex: 30,
+                  }}
+                >
+                  {MODE_OPTIONS.map(function (opt) {
+                    var active = opt.id === selectedMode;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        onClick={function () {
+                          setSelectedMode(opt.id);
+                          setModeMenuOpen(false);
+                        }}
+                        style={{
+                          width: "100%",
+                          border: "none",
+                          borderRadius: 10,
+                          padding: "9px 12px",
+                          backgroundColor: active ? TOKENS.side : "transparent",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          cursor: "pointer",
+                          fontFamily: TOKENS.sans,
+                          fontSize: 13.5,
+                          fontWeight: active ? 600 : 400,
+                          color: TOKENS.ink,
+                          textAlign: "left",
+                        }}
+                      >
+                        <span>{opt.label}</span>
+                        {active && (
+                          <span style={{ fontSize: 12, color: TOKENS.ink }}>{"\u2713"}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
             {/* d) Send button */}
             <motion.button
@@ -635,62 +818,6 @@ export default function AtlasHomeScreen(props) {
               <IconArrowUp size={15} color={TOKENS.yellow} />
             </motion.button>
           </form>
-
-          {/* 3) Footer */}
-          <p
-            style={{
-              margin: "16px 0 0",
-              textAlign: "center",
-              fontSize: 11.5,
-              color: TOKENS.ink3,
-            }}
-          >
-            {"By using Atlas, you agree to our "}
-            <span
-              role="button"
-              tabIndex={0}
-              onClick={function () {
-                setInfoBanner("Atlas is an AI research assistant. Verify critical outputs and citations.");
-              }}
-              onKeyDown={function (e) {
-                if (e.key === "Enter" || e.key === " ") {
-                  setInfoBanner("Atlas is an AI research assistant. Verify critical outputs and citations.");
-                }
-              }}
-              style={{ textDecoration: "underline", cursor: "pointer" }}
-            >
-              Terms of Service
-            </span>
-            {" and "}
-            <span
-              role="button"
-              tabIndex={0}
-              onClick={function () {
-                setInfoBanner("Your conversations are private and isolated to your signed-in account.");
-              }}
-              onKeyDown={function (e) {
-                if (e.key === "Enter" || e.key === " ") {
-                  setInfoBanner("Your conversations are private and isolated to your signed-in account.");
-                }
-              }}
-              style={{ textDecoration: "underline", cursor: "pointer" }}
-            >
-              Privacy Policy
-            </span>
-            {"."}
-          </p>
-          {infoBanner && (
-            <div
-              style={{
-                marginTop: 10,
-                textAlign: "center",
-                fontSize: 11.5,
-                color: TOKENS.ink2,
-              }}
-            >
-              {infoBanner}
-            </div>
-          )}
         </motion.div>
       </main>
     </div>

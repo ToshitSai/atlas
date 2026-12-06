@@ -265,7 +265,160 @@ export default function Sidebar(props) {
   var isDark = propTheme ? propTheme === "dark" : localDark;
 
   if (!isOpen && !isMobileOpen) {
-    return null;
+    return (
+      <div className="hidden md:flex h-screen shrink-0">
+        <aside
+          aria-label="Collapsed sidebar"
+          style={{
+            width: 56,
+            height: "100%",
+            backgroundColor: TOKENS.bg,
+            borderRight: "1px solid " + TOKENS.line,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "space-between",
+            padding: "16px 0 14px",
+            fontFamily: TOKENS.sans,
+            boxSizing: "border-box",
+          }}
+        >
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+            <button
+              type="button"
+              aria-label="Open sidebar"
+              title="Open sidebar"
+              onClick={function () {
+                if (typeof onToggleSidebar === "function") onToggleSidebar();
+              }}
+              onMouseEnter={applyIconBtnHover}
+              onMouseLeave={clearIconBtnHover}
+              style={{
+                width: 36,
+                height: 36,
+                border: "none",
+                borderRadius: 10,
+                background: "transparent",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" stroke={TOKENS.ink2} strokeWidth="1.4" />
+                <path d="M5.75 2.5v11" stroke={TOKENS.ink2} strokeWidth="1.4" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              aria-label="New chat"
+              title="New chat"
+              onClick={handleNewChatClick}
+              onMouseEnter={applyIconBtnHover}
+              onMouseLeave={clearIconBtnHover}
+              style={{
+                width: 36,
+                height: 36,
+                border: "1px solid " + TOKENS.line,
+                borderRadius: 10,
+                backgroundColor: TOKENS.card,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+              }}
+            >
+              <IconPlus size={14} color={TOKENS.ink} />
+            </button>
+
+            {navItems.map(function (nav) {
+              var Icon = nav.icon;
+              var active = activeSection === nav.id;
+              return (
+                <button
+                  key={nav.id}
+                  type="button"
+                  aria-label={nav.label}
+                  title={nav.label}
+                  onClick={function () {
+                    handleNavClick(nav.id);
+                  }}
+                  style={{
+                    width: 36,
+                    height: 36,
+                    border: "none",
+                    borderRadius: 10,
+                    backgroundColor: active ? TOKENS.ink : "transparent",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                  }}
+                >
+                  <Icon size={15} color={active ? TOKENS.yellow : TOKENS.ink2} />
+                </button>
+              );
+            })}
+          </div>
+
+          <div>
+            {currentUser ? (
+              <button
+                type="button"
+                aria-label={userDisplayName}
+                title={userDisplayName}
+                onClick={function () {
+                  if (typeof onToggleSidebar === "function") onToggleSidebar();
+                }}
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: "50%",
+                  border: "none",
+                  backgroundColor: TOKENS.yellow,
+                  color: TOKENS.ink,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: "pointer",
+                }}
+              >
+                {userInitial}
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label="Sign in"
+                title="Sign in"
+                onClick={function () {
+                  if (typeof onOpenAuth === "function") onOpenAuth("signin");
+                }}
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: "50%",
+                  border: "1px solid " + TOKENS.line,
+                  backgroundColor: TOKENS.card,
+                  color: TOKENS.ink,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: "pointer",
+                }}
+              >
+                In
+              </button>
+            )}
+          </div>
+        </aside>
+      </div>
+    );
   }
 
   function handleNavClick(id) {
@@ -451,6 +604,7 @@ export default function Sidebar(props) {
         <motion.button
           type="button"
           aria-label="Collapse sidebar"
+          title="Collapse sidebar"
           whileHover={{ y: -1 }}
           onClick={function () {
             if (isMobileOpen && typeof onMobileClose === "function") {
@@ -470,7 +624,10 @@ export default function Sidebar(props) {
             color: TOKENS.ink3,
           }}
         >
-          <IconChevronDown size={15} color={TOKENS.ink3} />
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" stroke={TOKENS.ink3} strokeWidth="1.4" />
+            <path d="M5.75 2.5v11" stroke={TOKENS.ink3} strokeWidth="1.4" />
+          </svg>
         </motion.button>
       </div>
 

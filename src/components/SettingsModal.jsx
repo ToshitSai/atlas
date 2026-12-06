@@ -9,9 +9,10 @@ const TABS = [
 
 const PROVIDER_OPTIONS = [
   { value: '', label: 'Auto (Recommended)' },
-  { value: 'Local Qwen', label: 'Atlas Research (Local)' },
-  { value: 'Atlas Fast (Gemini)', label: 'Atlas Fast' },
-  { value: 'Atlas Pro (Claude)', label: 'Atlas Pro' },
+  { value: 'Atlas Research (Gen-4 Local)', label: 'Atlas Research (Gen-4 Local)' },
+  { value: 'Atlas Large', label: 'Atlas Large (Claude Frontier)' },
+  { value: 'Atlas Balanced', label: 'Atlas Balanced (OpenAI Frontier)' },
+  { value: 'Atlas Fast', label: 'Atlas Fast (Gemini Frontier)' },
 ];
 
 /**
