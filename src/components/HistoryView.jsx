@@ -33,7 +33,7 @@ export default function HistoryView({
             Your saved chats and research sessions
           </p>
         </div>
-        <span className="text-xs font-medium text-[var(--text-secondary)] px-2.5 py-1 bg-[var(--surface-alt)] border border-[var(--border-subtle)] rounded-full font-sans">
+        <span className="text-xs font-mono text-[var(--text-muted)]">
           Total: {historyItems.length}
         </span>
       </div>

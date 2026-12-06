@@ -229,7 +229,7 @@ export default function TrainingDashboardView() {
           <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-5 shadow-xs space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-mono font-semibold tracking-wider uppercase text-[var(--text-muted)]">Hardware & CUDA Engine</h2>
-              <span className="px-2.5 py-0.5 text-[11px] rounded-full bg-[var(--surface-alt)] text-[var(--text-main)] border border-[var(--border-subtle)] font-mono font-medium">RTX 5050 Laptop</span>
+              <span className="text-[11px] text-[var(--text-muted)] font-mono font-medium">RTX 5050 Laptop</span>
             </div>
             <div className="space-y-3 text-sm">
               <div className="flex justify-between py-1.5 border-b border-[var(--border-subtle)]/70">
@@ -263,7 +263,7 @@ export default function TrainingDashboardView() {
           <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-5 shadow-xs space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-mono font-semibold tracking-wider uppercase text-[var(--text-muted)]">Training Run Progress</h2>
-              <span className="px-2.5 py-0.5 text-[11px] rounded-full bg-[var(--surface-alt)] text-[var(--text-main)] border border-[var(--border-subtle)] font-mono">
+              <span className="text-[11px] text-[var(--text-muted)] font-mono">
                 {selectedGen === 'gen1' ? '3 Epochs (60 Steps)' : '3 Epochs (210 Steps)'}
               </span>
             </div>
@@ -304,7 +304,7 @@ export default function TrainingDashboardView() {
           <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-5 shadow-xs space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-mono font-semibold tracking-wider uppercase text-[var(--text-muted)]">Multi-Source Dataset Mixture</h2>
-              <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--surface-alt)] text-[var(--text-main)] border border-[var(--border-subtle)] font-mono">
+              <span className="text-[11px] text-[var(--text-muted)] font-mono">
                 {selectedGen === 'gen1' ? '3 Hub Repos' : 'All 9 Hub Repos Covered'}
               </span>
             </div>
@@ -312,7 +312,7 @@ export default function TrainingDashboardView() {
               {Object.entries(manifest?.sources || {}).map(([src, count]) => (
                 <div key={src} className="flex items-center justify-between py-1 border-b border-[var(--border-subtle)]/40">
                   <span className="font-mono text-xs text-[var(--text-main)] truncate max-w-[280px]">{src}</span>
-                  <span className="text-xs px-2 py-0.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border-subtle)] font-mono text-[var(--text-secondary)]">{count} samples</span>
+                  <span className="text-xs font-mono text-[var(--text-secondary)]">{count} samples</span>
                 </div>
               ))}
               <div className="flex justify-between pt-2 text-xs font-semibold text-[var(--text-secondary)]">
@@ -376,7 +376,7 @@ export default function TrainingDashboardView() {
         <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-5 shadow-xs space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-xs font-mono font-semibold tracking-wider uppercase text-[var(--text-muted)]">Local Inference Server Status</h2>
-            <span className={`px-2.5 py-0.5 text-[11px] rounded-full font-mono border ${localServer?.status === 'healthy' ? 'bg-[var(--text-main)] text-[#FFD800] border-[var(--text-main)]' : 'bg-[var(--surface-alt)] text-[var(--text-secondary)] border-[var(--border-subtle)]'}`}>
+            <span className={`text-[11px] font-mono ${localServer?.status === 'healthy' ? 'text-[#B8890A] font-semibold' : 'text-[var(--text-muted)]'}`}>
               {localServer?.status === 'healthy' ? 'Online (Port 8001)' : 'Standby / Offline'}
             </span>
           </div>
