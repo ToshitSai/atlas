@@ -65,11 +65,39 @@ var MODEL_OPTIONS = [
   { id: "Atlas Fast", label: "Atlas Fast", tag: "Frontier" },
 ];
 
-function getGreetingWords() {
-  var h = new Date().getHours();
-  if (h < 12) return ["Good", "morning."];
-  if (h < 17) return ["Good", "afternoon."];
-  return ["Good", "evening."];
+var GREETING_SETS = {
+  morning: [
+    "Good morning. What should we investigate?",
+    "Morning. What should we explore today?",
+    "Good morning. What's on your research agenda?",
+  ],
+  afternoon: [
+    "Good afternoon. What should we investigate?",
+    "Good afternoon. What problem shall we solve?",
+    "Afternoon. Ready to launch an investigation?",
+  ],
+  evening: [
+    "Good evening. What should we investigate?",
+    "Good evening. What topic shall we explore?",
+    "Evening. Ready for tonight's research?",
+  ],
+  night: [
+    "Working late? What should we investigate?",
+    "Good night. What shall we analyze?",
+    "Late night session. What are we exploring?",
+  ],
+};
+
+function getGreetingBand(h) {
+  if (h >= 5 && h < 12) return "morning";
+  if (h >= 12 && h < 17) return "afternoon";
+  if (h >= 17 && h < 22) return "evening";
+  return "night";
+}
+
+function pickTimeGreeting(band) {
+  var list = GREETING_SETS[band] || GREETING_SETS.afternoon;
+  return list[Math.floor(Math.random() * list.length)].split(" ");
 }
 
 function IconArrowUp(props) {
@@ -143,6 +171,30 @@ export default function AtlasHomeScreen(props) {
   var modelMenuOpen = modelMenuState[0];
   var setModelMenuOpen = modelMenuState[1];
 
+  var greetingBandState = useState(function () {
+    return getGreetingBand(new Date().getHours());
+  });
+  var greetingBand = greetingBandState[0];
+  var setGreetingBand = greetingBandState[1];
+
+  var greetingWordsState = useState(function () {
+    return pickTimeGreeting(getGreetingBand(new Date().getHours()));
+  });
+  var greetingWords = greetingWordsState[0];
+  var setGreetingWords = greetingWordsState[1];
+
+  useEffect(function () {
+    var intervalId = setInterval(function () {
+      var nextBand = getGreetingBand(new Date().getHours());
+      if (nextBand !== greetingBand) {
+        setGreetingBand(nextBand);
+        setGreetingWords(pickTimeGreeting(nextBand));
+      }
+    }, 60000);
+    return function () {
+      clearInterval(intervalId);
+    };
+  }, [greetingBand]);
   var phraseIdxState = useState(0);
   var phraseIdx = phraseIdxState[0];
   var setPhraseIdx = phraseIdxState[1];
@@ -215,7 +267,6 @@ export default function AtlasHomeScreen(props) {
     }
   }
 
-  var greetingWords = getGreetingWords();
   var typedPlaceholder = (PHRASES[phraseIdx] || "").slice(0, charIdx);
   var currentModeObj = MODE_OPTIONS.find(function (m) { return m.id === selectedMode; }) || MODE_OPTIONS[1];
   var currentModelObj = MODEL_OPTIONS.find(function (m) { return m.id === selectedModel; }) || MODEL_OPTIONS[0];
@@ -717,11 +768,11 @@ export default function AtlasHomeScreen(props) {
                   display: "inline-flex",
                   alignItems: "center",
                   gap: 6,
-                  padding: "6px 11px",
+                  padding: "6px 10px",
                   borderRadius: 999,
-                  backgroundColor: selectedMode === "thinking" ? TOKENS.chip : TOKENS.side,
-                  border: "1px solid " + (selectedMode === "thinking" ? TOKENS.activeBorder : TOKENS.line),
-                  color: TOKENS.ink,
+                  backgroundColor: "transparent",
+                  border: "1px solid transparent",
+                  color: selectedMode === "thinking" ? TOKENS.ink : TOKENS.ink2,
                   fontSize: 12.5,
                   fontWeight: 500,
                   cursor: "pointer",
