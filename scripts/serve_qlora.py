@@ -210,9 +210,14 @@ def chat_completions(req: CompletionRequest):
     from transformers import TextIteratorStreamer
     import threading
 
-    # Format ChatML prompt
+    # Format ChatML prompt (disable Qwen3 empty <think> blocks when supported)
     try:
-        prompt = tokenizer.apply_chat_template(req.messages, tokenize=False, add_generation_prompt=True)
+        try:
+            prompt = tokenizer.apply_chat_template(
+                req.messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
+            )
+        except TypeError:
+            prompt = tokenizer.apply_chat_template(req.messages, tokenize=False, add_generation_prompt=True)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Failed to apply chat template: {exc}")
 

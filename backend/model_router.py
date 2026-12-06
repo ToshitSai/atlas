@@ -147,40 +147,65 @@ _PROVIDER_PROFILES: List[Tuple[str, str, str, int, int, int, int, int, List[str]
     ("mistral", "MISTRAL_MODEL", "mistral-small-latest", 32000, 1, 2, 2, 2,
      [CAP_GENERAL, CAP_SUMMARIZATION, CAP_WRITING],
      ["cheapest & fastest", "simple general queries"]),
-    ("local", "LOCAL_LLM_MODEL", "qwen3-1.7b-gen4", 32768, 3, 1, 3, 3,
-     [CAP_GENERAL, CAP_CODING, CAP_REASONING, CAP_MATH, CAP_WRITING, CAP_SUMMARIZATION, CAP_TOOLS],
-     ["local Qwen3-1.7B Gen-4 (local)", "optional tunnel provider"]),
+    ("local", "LOCAL_LLM_MODEL", "qwen3-1.7b-gen4", 32768, 2, 1, 1, 1,
+     [CAP_GENERAL, CAP_WRITING, CAP_SUMMARIZATION],
+     ["local OpenAI-compatible inference", "privacy-preserving edge execution"]),
 ]
 
 
-def build_registry() -> List[Dict[str, Any]]:
-    """Return the model registry using the ACTUAL configured model identifiers.
-
-    ``enabled`` reflects whether the provider's API key is present in the
-    environment, so the registry is a truthful single source of truth. No key
-    material is ever read into the returned structure beyond a boolean.
-    """
-    entries: List[Dict[str, Any]] = []
-    overrides = {}
+def _parse_model_registry_env() -> Dict[str, Dict[str, Any]]:
+    """Safely parse MODEL_REGISTRY JSON; ignore malformed JSON or entries."""
+    raw = (os.environ.get("MODEL_REGISTRY") or "").strip()
+    if not raw:
+        return {}
     try:
-        overrides = json.loads(os.environ.get("MODEL_REGISTRY", "{}"))
+        parsed = json.loads(raw)
     except Exception:
-        overrides = {}
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    clean: Dict[str, Dict[str, Any]] = {}
+    for k, v in parsed.items():
+        if isinstance(k, str) and isinstance(v, dict):
+            clean[k.strip().lower()] = v
+    return clean
+
+
+def _safe_int(value: Any, default: int, lo: int = 1, hi: int = 10_000_000) -> int:
+    try:
+        num = int(value)
+        return max(lo, min(hi, num))
+    except (TypeError, ValueError):
+        return default
+
+
+def build_registry() -> List[Dict[str, Any]]:
+    """Return the model registry using consistent MODEL_REGISTRY -> ENV -> default precedence."""
+    entries: List[Dict[str, Any]] = []
+    overrides = _parse_model_registry_env()
     for (provider, model_env, default_model, ctx, latency, cost,
          reasoning, coding, caps, strengths) in _PROVIDER_PROFILES:
-        cfg = overrides.get(provider) if isinstance(overrides, dict) else {}
-        model = (cfg.get("model") if isinstance(cfg, dict) else None) or os.environ.get(model_env) or default_model
-        configured = bool(os.environ.get(llm_mod._PROVIDER_KEY_ENV.get(provider, "")))
+        cfg = overrides.get(provider, {})
+        override_model = str(cfg.get("model") or "").strip() if isinstance(cfg.get("model"), str) else ""
+        model = override_model or (os.environ.get(model_env) or "").strip() or default_model
+        raw_caps = cfg.get("capabilities")
+        if isinstance(raw_caps, list):
+            resolved_caps = [str(c) for c in raw_caps if isinstance(c, str) and str(c) in _CAPABILITIES] or [CAP_GENERAL]
+        else:
+            resolved_caps = list(caps)
+        raw_strengths = cfg.get("strengths")
+        resolved_strengths = [str(s) for s in raw_strengths if isinstance(s, str)] if isinstance(raw_strengths, list) else list(strengths)
+        configured = bool((os.environ.get(llm_mod._PROVIDER_KEY_ENV.get(provider, "")) or "").strip())
         entries.append({
             "provider": provider,
             "model": model,
-            "capabilities": list(caps),
-            "strengths": list(strengths),
-            "context_limit": ctx,
-            "latency_tier": latency,
-            "cost_tier": cost,
-            "reasoning_tier": reasoning,
-            "coding_tier": coding,
+            "capabilities": resolved_caps,
+            "strengths": resolved_strengths,
+            "context_limit": _safe_int(cfg.get("context_limit"), ctx, lo=512, hi=10_000_000),
+            "latency_tier": _safe_int(cfg.get("latency_tier"), latency, lo=1, hi=5),
+            "cost_tier": _safe_int(cfg.get("cost_tier"), cost, lo=1, hi=5),
+            "reasoning_tier": _safe_int(cfg.get("reasoning_tier"), reasoning, lo=1, hi=5),
+            "coding_tier": _safe_int(cfg.get("coding_tier"), coding, lo=1, hi=5),
             "configured": configured,
             "enabled": configured,
         })
@@ -193,10 +218,14 @@ _MODEL_BY_PROVIDER = {p[0]: (p[1], p[2]) for p in _PROVIDER_PROFILES}
 def model_id_for(provider: Optional[str]) -> Optional[str]:
     if not provider:
         return None
-    pair = _MODEL_BY_PROVIDER.get(provider)
+    norm = str(provider).strip().lower()
+    pair = _MODEL_BY_PROVIDER.get(norm)
     if not pair:
         return None
-    return os.environ.get(pair[0]) or pair[1]
+    overrides = _parse_model_registry_env()
+    cfg = overrides.get(norm, {})
+    override_model = str(cfg.get("model") or "").strip() if isinstance(cfg.get("model"), str) else ""
+    return override_model or (os.environ.get(pair[0]) or "").strip() or pair[1]
 
 
 # --------------------------------------------------------------------------- #
@@ -345,7 +374,11 @@ class RoutingDecision:
         self.request_id: str = ""
         self.classifier: str = "deterministic"
         self.requested_model: Optional[str] = None
+        self.requested_provider: Optional[str] = None
+        self.fallback_attempted: bool = False
         self.fallback_used: bool = False
+        self.streaming: bool = False
+        self.failure_category: Optional[str] = None
 
     def to_safe_dict(self) -> Dict[str, Any]:
         """Internal/debug summary. Contains NO secrets and NO message text."""
@@ -355,8 +388,14 @@ class RoutingDecision:
             "recommendedCapability": self.recommended_capability,
             "provider": self.provider,
             "model": self.model,
+            "selectedProvider": self.provider,
+            "selectedModelId": self.model,
+            "requestedProvider": self.requested_provider,
             "requestedModel": self.requested_model,
+            "fallbackAttempted": self.fallback_attempted,
             "fallbackUsed": self.fallback_used,
+            "streaming": self.streaming,
+            "failureCategory": self.failure_category,
             "providerOrder": list(self.provider_order),
             "needsWeb": self.flags["needs_web"],
             "needsDeepResearch": self.flags["needs_deep_research"],
@@ -703,40 +742,48 @@ def route(request_id: str, message: str,
           files: Optional[List[Dict[str, Any]]] = None,
           conversation_context: Optional[str] = None,
           active_mode: Optional[str] = None,
-          preferred_model: Optional[str] = None) -> RoutingDecision:
+          preferred_model: Optional[str] = None,
+          streaming: bool = False) -> RoutingDecision:
     """Classify + select. Records a secret-free routing log. Never raises."""
     started = time.monotonic()
     decision = RoutingDecision()
     decision.request_id = request_id or ""
+    decision.streaming = bool(streaming)
     try:
         decision = classify_task(message, files, conversation_context, active_mode)
         decision.request_id = request_id or ""
+        decision.streaming = bool(streaming)
         order, top = select_providers(decision)
         norm = (preferred_model or "").strip().lower()
+        allow_fallback = llm_mod.cloud_fallback_allowed()
+        policy_default = llm_mod.default_provider_policy()
+        local_configured = "local" in order
+
         if norm:
             decision.requested_model = preferred_model.strip()
+            explicit_provider = llm_mod.provider_from_setting(norm)
+            if explicit_provider != "auto":
+                decision.requested_provider = explicit_provider
             if any(k in norm for k in ("gen-4", "gen4", "local", "qwen", "atlas research")):
-                # Atlas Research (Gen-4 Local): local fine-tuned Qwen model
-                local_order = [p for p in ["local", "gemini", "openai", "anthropic", "mistral"] if p in order]
-                if local_order:
-                    order = local_order + [p for p in order if p not in local_order]
+                decision.requested_provider = "local"
+                if local_configured:
+                    order = ["local"] + ([p for p in order if p != "local"] if allow_fallback else [])
             elif any(k in norm for k in ("atlas large", "claude", "anthropic")):
-                # Atlas Large: flagship Anthropic Claude model
+                decision.requested_provider = "anthropic"
                 large_order = [p for p in ["anthropic", "gemini", "openai", "mistral"] if p in order]
                 if large_order:
                     order = large_order + [p for p in order if p not in large_order]
             elif any(k in norm for k in ("atlas balanced", "openai", "gpt")):
-                # Atlas Balanced: OpenAI GPT model
+                decision.requested_provider = "openai"
                 balanced_order = [p for p in ["openai", "gemini", "anthropic", "mistral"] if p in order]
                 if balanced_order:
                     order = balanced_order + [p for p in order if p not in balanced_order]
             elif any(k in norm for k in ("atlas fast", "gemini", "google")):
-                # Atlas Fast: Google Gemini low-latency model
+                decision.requested_provider = "gemini"
                 fast_order = [p for p in ["gemini", "mistral", "openai", "anthropic"] if p in order]
                 if fast_order:
                     order = fast_order + [p for p in order if p not in fast_order]
             elif norm in ("atlas reasoning", "atlas-reasoning", "atlas_reasoning"):
-                # Atlas Reasoning: advanced multi-step reasoning
                 decision.complexity = COMPLEXITY_HIGH
                 reasoning_order = [p for p in ["gemini", "anthropic", "openai", "mistral"] if p in order]
                 if reasoning_order:
@@ -744,7 +791,14 @@ def route(request_id: str, message: str,
             else:
                 matched_p = next((p for p in order if p == norm or p in norm or norm in p or norm in str(model_id_for(p) or "").lower()), None)
                 if matched_p:
+                    decision.requested_provider = matched_p
                     order = [matched_p] + [p for p in order if p != matched_p]
+        else:
+            decision.requested_provider = policy_default
+            if policy_default == "local" and local_configured:
+                order = ["local"] + ([p for p in order if p != "local"] if allow_fallback else [])
+            elif policy_default in order and policy_default != "auto":
+                order = [policy_default] + [p for p in order if p != policy_default]
 
         decision.provider_order = order
         top_provider = order[0] if order else (top["provider"] if top else None)
@@ -812,21 +866,32 @@ def finalize(request_id: str, decision: RoutingDecision) -> Dict[str, Any]:
         except Exception:
             continue
     succeeded = next((o.get("provider") for o in outcomes if o.get("ok")), None)
+    failed_notes = [o.get("note") for o in outcomes if not o.get("ok") and o.get("note")]
+    fallback_attempted = len(outcomes) > 1 or any(o.get("provider") != decision.provider for o in outcomes)
     fallback_used = bool(succeeded and decision.provider and succeeded != decision.provider)
     actual_provider = succeeded or decision.provider
     actual_model = model_id_for(actual_provider) if actual_provider != decision.provider else decision.model
+    failure_category = failed_notes[-1] if (failed_notes and not succeeded) else None
     latency_ms = round((time.monotonic() - decision.started_at) * 1000, 2)
     _update_log(request_id or decision.request_id,
                 provider=actual_provider, model=actual_model,
-                fallbackUsed=fallback_used, latencyMs=latency_ms)
+                fallbackAttempted=fallback_attempted,
+                fallbackUsed=fallback_used,
+                failureCategory=failure_category,
+                latencyMs=latency_ms)
     try:
         llm_mod.clear_provider_preference()
+        llm_mod.set_selected_provider("auto")
     except Exception:
         pass
     summary = decision.to_safe_dict()
     summary["provider"] = actual_provider
     summary["model"] = actual_model
+    summary["actualProvider"] = actual_provider
+    summary["actualModelId"] = actual_model
+    summary["fallbackAttempted"] = fallback_attempted
     summary["fallbackUsed"] = fallback_used
+    summary["failureCategory"] = failure_category
     summary["latencyMs"] = latency_ms
     return summary
 
@@ -850,7 +915,10 @@ def snapshot() -> Dict[str, Any]:
         })
     out: Dict[str, Any] = {
         "enabled": True,
+        "defaultProvider": llm_mod.default_provider_policy(),
+        "allowCloudFallback": llm_mod.cloud_fallback_allowed(),
         "anyProviderConfigured": llm_mod.any_provider_configured(),
+        "localModel": llm_mod.check_local_endpoint_health(timeout=1.5),
         "registry": [
             {
                 "provider": e["provider"], "model": e["model"],

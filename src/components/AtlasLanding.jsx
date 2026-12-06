@@ -787,19 +787,6 @@ export default function AtlasLanding({
               )}
             </div>
           </div>
-
-          <div
-            style={{
-              fontSize: '11px',
-              color: TOKENS.colors.muted,
-              marginTop: hasConversation ? '8px' : '12px',
-              textAlign: 'center',
-              pointerEvents: 'auto',
-              ...(hasConversation ? {} : { marginBottom: '0' })
-            }}
-          >
-            Atlas can run experiments and cite sources. Verify important results.
-          </div>
         </div>
       </main>
 

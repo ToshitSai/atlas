@@ -367,12 +367,46 @@ def call_mistral_api(prompt: str, system_prompt: Optional[str] = None, timeout: 
         print(f"[LLM Client Warning] Mistral call failed after {time.monotonic() - start:.2f}s: {e}")
         return None
 
+def _resolve_local_model_id() -> str:
+    """Resolve the local model ID using MODEL_REGISTRY -> LOCAL_LLM_MODEL -> default."""
+    try:
+        raw = os.environ.get("MODEL_REGISTRY", "").strip()
+        if raw:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict) and isinstance(parsed.get("local"), dict):
+                m = str(parsed["local"].get("model") or "").strip()
+                if m:
+                    return m
+    except Exception:
+        pass
+    return (os.environ.get("LOCAL_LLM_MODEL") or "").strip() or "qwen3-1.7b-gen4"
+
+
+def default_provider_policy() -> str:
+    """Return the configured default provider policy (defaults to 'local')."""
+    val = (os.environ.get("ATLAS_DEFAULT_PROVIDER") or "local").strip().lower()
+    if val in ("local", "auto", "openai", "gemini", "anthropic", "mistral"):
+        return val
+    return "local"
+
+
+def cloud_fallback_allowed() -> bool:
+    """Whether cloud fallback is permitted when local fails (default False)."""
+    val = (os.environ.get("ATLAS_ALLOW_CLOUD_FALLBACK") or "false").strip().lower()
+    return val in ("1", "true", "yes")
+
+
+def _strip_think_tags(text: str) -> str:
+    """Remove model reasoning/think tags if an upstream local server emits them."""
+    return re.sub(r"<think>[\s\S]*?</think>\s*", "", str(text or "")).strip()
+
+
 def call_local_api(prompt: str, system_prompt: Optional[str] = None, timeout: int = _DEFAULT_TIMEOUT, max_tokens: Optional[int] = None, return_details: bool = False) -> Any:
-    """Call the optional loopback/tunnelled OpenAI-compatible Qwen server."""
-    base = os.environ.get("LOCAL_LLM_BASE_URL", "").rstrip("/")
+    """Call the OpenAI-compatible local inference server."""
+    base = os.environ.get("LOCAL_LLM_BASE_URL", "").strip().rstrip("/")
     if not base:
         return None
-    model = os.environ.get("LOCAL_LLM_MODEL", "qwen3-1.7b-gen4")
+    model = _resolve_local_model_id()
     messages = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + [{"role": "user", "content": prompt}]
     payload = {"model": model, "messages": messages, "temperature": 0.2, "max_tokens": max_tokens or 4096}
     headers = {"Content-Type": "application/json"}
@@ -383,13 +417,61 @@ def call_local_api(prompt: str, system_prompt: Optional[str] = None, timeout: in
         req = urllib.request.Request(f"{base}/v1/chat/completions", data=json.dumps(payload).encode(), headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as response:
             body = json.loads(response.read().decode())
-        text = body["choices"][0]["message"]["content"]
+        text = _strip_think_tags(body["choices"][0]["message"]["content"])
         if return_details:
             return {"text": text, "finish_reason": body["choices"][0].get("finish_reason", "stop"), "provider": "local", "model": model, "generation_time": round(time.monotonic()-started, 2)}
         return text
     except Exception as exc:
         print(f"[LLM Client Warning] local model unreachable ({type(exc).__name__}) after {time.monotonic()-started:.2f}s")
         return None
+
+
+def check_local_endpoint_health(timeout: float = 2.0) -> Dict[str, Any]:
+    """Secret-free probe of the configured local inference endpoint (/v1/models)."""
+    base = os.environ.get("LOCAL_LLM_BASE_URL", "").strip().rstrip("/")
+    configured_model = _resolve_local_model_id()
+    if not base:
+        return {
+            "configured": False,
+            "reachable": False,
+            "configuredModel": configured_model,
+            "serverModels": [],
+            "reportedModel": None,
+            "modelMatched": False,
+            "adapterEvidence": "unverified (no endpoint configured)",
+        }
+    headers = {"Accept": "application/json"}
+    if os.environ.get("LOCAL_LLM_API_KEY"):
+        headers["Authorization"] = f"Bearer {os.environ['LOCAL_LLM_API_KEY']}"
+    try:
+        req = urllib.request.Request(f"{base}/v1/models", headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        models = [
+            str(m.get("id")) for m in (data.get("data") or [])
+            if isinstance(m, dict) and m.get("id")
+        ]
+        reported = models[0] if models else None
+        return {
+            "configured": True,
+            "reachable": True,
+            "configuredModel": configured_model,
+            "serverModels": models,
+            "reportedModel": reported,
+            "modelMatched": configured_model in models if models else False,
+            "adapterEvidence": "server_reported_only (weights not directly inspectable via /v1/models)",
+        }
+    except Exception as exc:
+        return {
+            "configured": True,
+            "reachable": False,
+            "configuredModel": configured_model,
+            "serverModels": [],
+            "reportedModel": None,
+            "modelMatched": False,
+            "errorClass": type(exc).__name__,
+            "adapterEvidence": "unverified (endpoint unreachable)",
+        }
 
 _PROVIDER_KEY_ENV = {
     "openai": "OPENAI_API_KEY",
@@ -523,6 +605,41 @@ def stream_gemini_api(prompt: str, system_prompt: Optional[str] = None, timeout:
     return _stream_gemini(prompt, system_prompt, on_token or (lambda _: None), timeout=timeout, max_tokens=max_tokens)
 
 
+def stream_local_api(prompt: str, system_prompt: Optional[str] = None, timeout: int = _DEFAULT_TIMEOUT,
+                     max_tokens: Optional[int] = None, on_token: Optional[Callable[[str], None]] = None) -> Optional[str]:
+    """Stream tokens from the OpenAI-compatible local inference server via SSE."""
+    base = os.environ.get("LOCAL_LLM_BASE_URL", "").strip().rstrip("/")
+    if not base:
+        return None
+    model = _resolve_local_model_id()
+    messages = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + [{"role": "user", "content": prompt}]
+    payload = {"model": model, "messages": messages, "temperature": 0.2, "max_tokens": max_tokens or 4096, "stream": True}
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    if os.environ.get("LOCAL_LLM_API_KEY"):
+        headers["Authorization"] = f"Bearer {os.environ['LOCAL_LLM_API_KEY']}"
+    chunks: List[str] = []
+    try:
+        req = urllib.request.Request(f"{base}/v1/chat/completions", data=json.dumps(payload).encode(), headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            ctype = str(response.headers.get("Content-Type") or "").lower()
+            if "application/json" in ctype and "text/event-stream" not in ctype:
+                body = json.loads(response.read().decode("utf-8", "replace"))
+                text = (((body.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
+                if text:
+                    _emit(on_token, text)
+                return text or None
+            for obj in _iter_sse_json(response):
+                delta = (((obj.get("choices") or [{}])[0].get("delta") or {}).get("content")) or ""
+                if delta:
+                    chunks.append(delta)
+                    _emit(on_token, delta)
+        full = "".join(chunks)
+        return full if full.strip() else None
+    except Exception as exc:
+        print(f"[LLM Stream Warning] local failed ({type(exc).__name__})")
+        return "".join(chunks) if chunks else None
+
+
 def stream_anthropic_api(prompt: str, system_prompt: Optional[str] = None, timeout: int = _DEFAULT_TIMEOUT,
                          max_tokens: Optional[int] = None, on_token: Optional[Callable[[str], None]] = None) -> Optional[str]:
     api_key = os.environ.get("ANTHROPIC_API_KEY")
@@ -555,58 +672,6 @@ def stream_anthropic_api(prompt: str, system_prompt: Optional[str] = None, timeo
     text = "".join(chunks)
     return text or None
 
-
-_STREAM_FUNCS = {
-    "openai": stream_openai_api,
-    "gemini": stream_gemini_api,
-    "anthropic": stream_anthropic_api,
-    "mistral": stream_mistral_api,
-}
-
-
-def query_llm_stream(prompt: str, system_prompt: Optional[str] = None,
-                     on_token: Optional[Callable[[str], None]] = None,
-                     timeout: int = _DEFAULT_TIMEOUT, max_tokens: Optional[int] = None,
-                     role: str = "main") -> Optional[str]:
-    """Stream one provider's answer, calling on_token(delta) as text arrives.
-
-    Returns the full text, or None when no configured provider could stream
-    (the caller then falls back to the non-streaming query_llm). Provider
-    selection mirrors query_llm's "auto" path — an explicitly selected provider
-    wins, then the router's capability preference, then the default capability
-    order — but there is NO parallel race: a token stream must come from exactly
-    one provider. Only providers with a configured key are attempted, and a
-    provider is committed to once it emits its first token (so a mid-stream
-    failure never triggers a duplicate restart).
-    """
-    if on_token is None:
-        return None
-    if not any_provider_configured():
-        return None
-    selected = (_selected_provider.get() or "auto").lower()
-    if selected != "auto" and selected in _STREAM_FUNCS:
-        order = [selected]
-    else:
-        preference = [n for n in (_provider_preference.get() or ()) if n in _STREAM_FUNCS]
-        if preference:
-            order = preference
-        elif role == "critic":
-            order = ["anthropic", "gemini", "openai", "mistral"]
-        else:
-            order = ["openai", "gemini", "anthropic", "mistral"]
-    start = time.monotonic()
-    for name in order:
-        env_name = _PROVIDER_KEY_ENV.get(name)
-        if env_name and not os.environ.get(env_name):
-            continue
-        fn = _STREAM_FUNCS.get(name)
-        if not fn:
-            continue
-        text = fn(prompt, system_prompt, timeout=timeout, max_tokens=max_tokens, on_token=on_token)
-        if text and text.strip():
-            print(f"[LLM STREAM] {name} streamed {len(text)} chars in {time.monotonic() - start:.2f}s")
-            return text
-    return None
 
 # Name -> provider call function. Built once so both the explicit-provider path
 # and the router's capability-ordered preference path share one source of truth.
@@ -668,11 +733,13 @@ def get_provider_outcomes() -> List[Dict[str, Any]]:
 def provider_from_setting(value: str) -> str:
     """Map the UI's human-readable provider label to the dispatcher value."""
     text = str(value or "").lower()
-    if "openai" in text:
+    if any(k in text for k in ("local", "qwen", "atlas research", "gen-4", "gen4")):
+        return "local"
+    if "openai" in text or "gpt" in text or "atlas balanced" in text:
         return "openai"
-    if "anthropic" in text or "claude" in text:
+    if "anthropic" in text or "claude" in text or "atlas large" in text:
         return "anthropic"
-    if "gemini" in text:
+    if "gemini" in text or "atlas fast" in text:
         return "gemini"
     if "mistral" in text:
         return "mistral"
@@ -693,7 +760,9 @@ def effective_provider_label(setting: str = "") -> str:
     selected = provider_from_setting(setting)
     configured = configured_provider_names()
     if selected != "auto":
-        return f"{selected.title()} (selected)" if selected in configured else f"{selected.title()} (selected, key unavailable)"
+        return f"{selected.title()} (selected)" if selected in configured else f"{selected.title()} (selected, endpoint/key unavailable)"
+    if default_provider_policy() == "local" and "local" in configured:
+        return "Local (default)"
     if configured:
         return "Auto (" + ", ".join(name.title() for name in configured) + " configured)"
     return "Rule-Based Synthesizer (no provider configured)"
@@ -865,14 +934,22 @@ def _stream_anthropic(prompt: str, system_prompt: Optional[str], on_token: Calla
 
 
 def _stream_mistral(prompt: str, system_prompt: Optional[str], on_token: Callable[[str], None], timeout: int, max_tokens: Optional[int]) -> Optional[str]:
-    """Adapter giving stream_mistral_api the _stream_* calling convention.
-
-    The active streaming path (query_llm_stream) previously had no Mistral
-    streamer, so a deployment whose only reachable provider is Mistral fell back
-    to a single non-streaming blob. This wires the existing, proven Mistral SSE
-    reader into that path so tokens stream live.
-    """
+    """Adapter giving stream_mistral_api the _stream_* calling convention."""
     return stream_mistral_api(prompt, system_prompt, timeout=timeout, max_tokens=max_tokens, on_token=on_token)
+
+
+def _stream_local(prompt: str, system_prompt: Optional[str], on_token: Callable[[str], None], timeout: int, max_tokens: Optional[int]) -> Optional[str]:
+    """Adapter giving stream_local_api the _stream_* calling convention."""
+    return stream_local_api(prompt, system_prompt, timeout=timeout, max_tokens=max_tokens, on_token=on_token)
+
+
+_STREAM_FUNCS = {
+    "openai": _stream_openai,
+    "gemini": _stream_gemini,
+    "anthropic": _stream_anthropic,
+    "mistral": _stream_mistral,
+    "local": _stream_local,
+}
 
 
 def query_llm_stream(
@@ -888,54 +965,64 @@ def query_llm_stream(
     if not on_token:
         return query_llm(prompt, system_prompt, provider=provider, role=role, timeout=timeout, max_tokens=max_tokens)
 
-    # Provider -> streamer, gated on the key being configured. Mistral is now
-    # included so a Mistral-only deployment streams instead of falling back to a
-    # single non-streaming blob.
-    available = {
-        "openai": (os.environ.get("OPENAI_API_KEY"), _stream_openai),
-        "gemini": (os.environ.get("GEMINI_API_KEY"), _stream_gemini),
-        "anthropic": (os.environ.get("ANTHROPIC_API_KEY"), _stream_anthropic),
-        "mistral": (os.environ.get("MISTRAL_API_KEY"), _stream_mistral),
-    }
-    default_order = ["openai", "gemini", "anthropic", "mistral"]
-
-    # Honour the same routing signal the non-streaming path uses: an explicitly
-    # selected provider first, then the router's capability preference, then the
-    # remaining configured providers. This avoids spending a slow failing
-    # round-trip on a provider the router did not pick.
+    default_cloud_order = ["openai", "gemini", "anthropic", "mistral"]
     explicit = (provider or "auto").lower()
     if explicit == "auto":
-        explicit = (_selected_provider.get() or "").lower()
+        explicit = (_selected_provider.get() or "auto").lower()
+
     preference = list(_provider_preference.get() or [])
     ordered: List[str] = []
-    for name in ([explicit] if explicit in available else []) + preference + default_order:
-        if name in available and available[name][0] and name not in ordered:
-            ordered.append(name)
-    stream_funcs = [available[name][1] for name in ordered]
+
+    if explicit != "auto":
+        if explicit in _STREAM_FUNCS and os.environ.get(_PROVIDER_KEY_ENV[explicit]):
+            ordered = [explicit]
+    elif preference:
+        for name in preference:
+            if name in _STREAM_FUNCS and os.environ.get(_PROVIDER_KEY_ENV[name]) and name not in ordered:
+                ordered.append(name)
+    else:
+        policy = default_provider_policy()
+        if policy == "local" and os.environ.get(_PROVIDER_KEY_ENV["local"]):
+            ordered.append("local")
+            if cloud_fallback_allowed():
+                for name in default_cloud_order:
+                    if os.environ.get(_PROVIDER_KEY_ENV[name]) and name not in ordered:
+                        ordered.append(name)
+        else:
+            for name in ([policy] if policy in _STREAM_FUNCS else []) + default_cloud_order:
+                if name in _STREAM_FUNCS and os.environ.get(_PROVIDER_KEY_ENV[name]) and name not in ordered:
+                    ordered.append(name)
 
     emitted = False
+
     def stream_callback(delta: str):
         nonlocal emitted
         if delta:
             emitted = True
             on_token(delta)
 
-    for fn in stream_funcs:
+    for name in ordered:
+        fn = _STREAM_FUNCS[name]
         try:
             res = fn(prompt, system_prompt, stream_callback, timeout, max_tokens)
             if res and res.strip():
+                record_provider_outcome(name, True, "stream")
                 _trace_succeeded()
                 return res.strip()
-            if emitted and res:
-                return res.strip()
+            if emitted:
+                record_provider_outcome(name, False, "partial_stream")
+                return res.strip() if isinstance(res, str) and res.strip() else None
+            record_provider_outcome(name, False, "empty")
         except Exception as err:
-            print(f"[LLM STREAM WARNING] {fn.__name__} failed: {err}")
+            print(f"[LLM STREAM WARNING] {name} failed: {err}")
+            record_provider_outcome(name, False, type(err).__name__)
             if emitted:
                 return None
 
     # Fallback to non-streaming query_llm only if no tokens reached the client yet
     if not emitted:
-        fallback = query_llm(prompt, system_prompt, provider=provider, role=role, timeout=timeout, max_tokens=max_tokens)
+        fallback_provider = ordered[0] if len(ordered) == 1 else provider
+        fallback = query_llm(prompt, system_prompt, provider=fallback_provider, role=role, timeout=timeout, max_tokens=max_tokens)
         if fallback and isinstance(fallback, str) and on_token:
             on_token(fallback)
         return fallback if isinstance(fallback, str) else None
@@ -985,28 +1072,28 @@ def query_llm(
         provider = _selected_provider.get() or "auto"
     sequential = False
     if provider != "auto":
-        table = {
-            "openai": ("OPENAI_API_KEY", call_openai_api),
-            "gemini": ("GEMINI_API_KEY", call_gemini_api),
-            "anthropic": ("ANTHROPIC_API_KEY", call_anthropic_api),
-            "mistral": ("MISTRAL_API_KEY", call_mistral_api),
-        }
-        if provider not in table:
+        if provider not in _PROVIDER_FUNCS:
             print(f"[LLM Client Warning] unknown provider '{provider}' requested")
             return None
-        env_name, fn = table[provider]
-        if not os.environ.get(env_name):
+        env_name = _PROVIDER_KEY_ENV.get(provider, "")
+        if env_name and not os.environ.get(env_name):
             print(f"[LLM Client Warning] provider '{provider}' explicitly selected but {env_name} is not configured")
             return None
-        providers = (fn,)
+        providers = (_PROVIDER_FUNCS[provider],)
     else:
         # Router capability preference (additive): when the model router set an
         # ordered preference for this request, try those providers in order with
-        # fallback instead of racing all of them. This selects the
-        # capability-appropriate model first while still degrading gracefully.
+        # fallback instead of racing all of them.
         preference = _provider_preference.get()
         if preference:
             providers = tuple(_PROVIDER_FUNCS[name] for name in preference)
+            sequential = True
+        elif default_provider_policy() == "local" and os.environ.get(_PROVIDER_KEY_ENV["local"]):
+            local_pref = ["local"]
+            if cloud_fallback_allowed():
+                local_pref.extend([p for p in ("openai", "gemini", "anthropic", "mistral") if os.environ.get(_PROVIDER_KEY_ENV[p])])
+            _provider_preference.set(tuple(local_pref))
+            providers = tuple(_PROVIDER_FUNCS[name] for name in local_pref)
             sequential = True
         elif role == "critic":
             providers = (call_anthropic_api, call_gemini_api, call_openai_api, call_mistral_api)

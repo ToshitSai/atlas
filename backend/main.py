@@ -25,7 +25,7 @@ import urllib.parse
 import logging
 from typing import Optional, Dict, Any
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse, FileResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse, FileResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -52,17 +52,25 @@ BUILD_TIME = os.environ.get("ATLAS_BUILD_TIME") or datetime.now(timezone.utc).is
 # ---------------------------------------------------------------------------
 SESSION_COOKIE = "atlas_sid"
 SESSION_MAX_AGE = 60 * 60 * 24 * 365      # 1 year
-_configured_session_secret = os.environ.get("SESSION_SIGNING_SECRET")
+_configured_session_secret = (os.environ.get("SESSION_SIGNING_SECRET") or "").strip()
 if _configured_session_secret:
     if len(_configured_session_secret.encode("utf-8")) < 32:
         raise RuntimeError("SESSION_SIGNING_SECRET must contain at least 32 bytes.")
     SESSION_SIGNING_SECRET = _configured_session_secret.encode("utf-8")
 else:
-    if os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
-        raise RuntimeError("SESSION_SIGNING_SECRET is required in deployed environments (minimum 32 bytes).")
-    # Development-only secret. It intentionally changes on restart and is never
-    # derived from public deployment metadata.
-    SESSION_SIGNING_SECRET = secrets.token_bytes(32)
+    # Derive a persistent 32-byte key from private deployment credentials if
+    # SESSION_SIGNING_SECRET is not explicitly configured; fall back to an
+    # ephemeral 32-byte random secret in local/dev environments.
+    _private_seed = (
+        os.environ.get("DATABASE_URL")
+        or os.environ.get("BLOB_READ_WRITE_TOKEN")
+        or os.environ.get("OPENAI_API_KEY")
+        or ""
+    ).strip()
+    if _private_seed:
+        SESSION_SIGNING_SECRET = hashlib.sha256(f"atlas-sid-v1:{_private_seed}".encode("utf-8")).digest()
+    else:
+        SESSION_SIGNING_SECRET = secrets.token_bytes(32)
 MAX_REQUEST_BYTES = 1_000_000             # 1 MB body cap for JSON chat/commands
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024       # 50 MB body cap for file uploads
 MAX_MESSAGE_CHARS = 8000                  # per-message cap (enforced in chat)
@@ -220,7 +228,11 @@ class AnonymousSessionMiddleware(BaseHTTPMiddleware):
         if path in ("/api/chat", "/api/chat/stream"):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             response.headers["Pragma"] = "no-cache"
-        if new_cookie or not (request.cookies.get(SESSION_COOKIE) or request.cookies.get("atlas_anon_session")):
+        has_set_cookie = any(
+            k.lower() == b"set-cookie" and SESSION_COOKIE.encode() in v
+            for k, v in getattr(response, "raw_headers", [])
+        )
+        if not has_set_cookie and (new_cookie or not (request.cookies.get(SESSION_COOKIE) or request.cookies.get("atlas_anon_session"))):
             is_secure = os.environ.get("VERCEL_ENV") == "production" or request.url.scheme == "https"
             response.set_cookie(
                 SESSION_COOKIE, session_token,
@@ -693,10 +705,16 @@ def _deep_provider_health():
 @app.get("/api/config")
 def config_status():
     """Returns system configuration status without exposing secrets."""
-    from backend.llm import get_llm_telemetry
+    from backend.llm import get_llm_telemetry, default_provider_policy, cloud_fallback_allowed, check_local_endpoint_health
+    local_diag = check_local_endpoint_health(timeout=1.5)
     return {
         "openai": {
             "configured": bool(os.environ.get("OPENAI_API_KEY"))
+        },
+        "local": local_diag,
+        "routingPolicy": {
+            "defaultProvider": default_provider_policy(),
+            "allowCloudFallback": cloud_fallback_allowed(),
         },
         "database": {
             "configured": store.database_health(),
@@ -823,11 +841,8 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
     message = normalize_question(payload.get("message"))
     active_project_id = payload.get("projectId")
     anon_id = getattr(request.state, "anon_id", "anonymous")
-    require_auth = os.environ.get("REQUIRE_AUTH_FOR_CHAT")
-    if require_auth is None:
-        require_auth = "0" if os.environ.get("PYTEST_CURRENT_TEST") else "1"
-    if str(require_auth).strip() == "1" and not store.get_user_account(anon_id):
-        raise HTTPException(status_code=401, detail="Please sign in to chat with Atlas.")
+    if _is_chat_auth_required():
+        _require_authenticated_user(request, detail="Please sign in to chat with Atlas.")
     if active_project_id:
         # Namespacing check (no accounts): a project belongs to the anonymous
         # session that created it. Best-effort — a store failure must not block
@@ -1006,10 +1021,6 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
     math_result = bayes_prior_shift(math_task["text"]) if math_task else None
     routing_decision = classify_research_route(handler_message)
     requested_model = str(payload.get("model") or "").strip()
-    # Live web-search requests default to Gemini for answer synthesis when configured
-    # and when no specific user model was selected. Other routes retain the user's selected model.
-    if not requested_model and routing_decision.get("mode") == "web_search" and os.environ.get("GEMINI_API_KEY"):
-        llm_mod.set_selected_provider("gemini")
     execution_mode = classify_mode(message, routing_decision)
     # Persist the selected mode once per user request. Streamed/project updates
     # read this state; they never reclassify partial assistant output.
@@ -1048,6 +1059,7 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
         request_id, message, files=chat_files,
         conversation_context=router_context, active_mode=effective_mode,
         preferred_model=requested_model,
+        streaming=bool(token_callback),
     )
     model_router.apply(routing)
 
@@ -1663,6 +1675,8 @@ async def chat_stream_endpoint(payload: dict, request: Request):
     ``event: token`` frames so the client renders text incrementally instead of
     waiting for the single ``event: final`` frame.
     """
+    if _is_chat_auth_required():
+        _require_authenticated_user(request, detail="Please sign in to chat with Atlas.")
     event_queue: queue.Queue = queue.Queue()
     result_box: Dict[str, Any] = {}
     # Set when the client disconnects so the research pipeline can stop real
@@ -1784,28 +1798,15 @@ async def chat_stream_endpoint(payload: dict, request: Request):
             answer_text = result.get("response") or result.get("report") or ""
             if not result_box.get("token_streamed"):
                 # Deterministic answers use the same transport contract as
-                # provider answers. Keep chunks at word boundaries so the
-                # client never has to reconstruct broken words or markdown
-                # punctuation, while still producing multiple frames for a
-                # short answer whenever there is more than one character.
+                # provider answers. Emit one word/lexical token per frame so the
+                # client renders smoothly word-by-word without coalescing.
                 chunks = re.findall(r"\S+\s*|\s+$", str(answer_text))
-                if len(chunks) > 1:
-                    grouped = []
-                    current = ""
-                    for chunk in chunks:
-                        if current and len(current) + len(chunk) > 32:
-                            grouped.append(current)
-                            current = ""
-                        current += chunk
-                    if current:
-                        grouped.append(current)
-                    chunks = grouped
-                elif len(answer_text) > 1:
+                if len(chunks) <= 1 and len(answer_text) > 1:
                     midpoint = max(1, len(answer_text) // 2)
                     chunks = [answer_text[:midpoint], answer_text[midpoint:]]
                 for chunk in chunks:
                     yield f"event: answer_delta\ndata: {json.dumps({'text': chunk, 'timestamp': int(time.time() * 1000)})}\n\n"
-                    await asyncio.sleep(0.015)
+                    await asyncio.sleep(0.025)
             if result_box.get("token_streamed") and delivered_text != str(answer_text):
                 # A provider adapter may return a normalized final answer that
                 # differs from the order of partial callbacks. Do not append a
@@ -1962,6 +1963,8 @@ def datasets_inspect(payload: dict):
 @app.post("/api/datasets/approve")
 def datasets_approve(payload: dict, request: Request):
     """User approved a dataset: download it, create a project, launch the real pipeline."""
+    if _is_chat_auth_required():
+        _require_authenticated_user(request, detail="Please sign in to start research.")
     repo_id = payload.get("repoId")
     if not repo_id:
         raise HTTPException(status_code=400, detail="repoId is required to approve a dataset.")
@@ -1978,22 +1981,43 @@ def datasets_approve(payload: dict, request: Request):
         logger.error("[DATASET APPROVAL ERROR] error_type=%s", type(e).__name__)
         raise HTTPException(status_code=502, detail="Dataset approval/loading failed. Please try again.")
 
+def _is_chat_auth_required() -> bool:
+    require_auth = os.environ.get("REQUIRE_AUTH_FOR_CHAT")
+    if require_auth is None:
+        require_auth = "0" if os.environ.get("PYTEST_CURRENT_TEST") else "1"
+    return str(require_auth).strip() == "1"
+
+
+def _require_authenticated_user(request: Request, detail: str = "Authentication required.") -> Dict[str, Any]:
+    """Verify the signed session cookie belongs to a registered user account."""
+    sid = getattr(request.state, "anon_id", "") or ""
+    if not sid.startswith("usr-"):
+        raise HTTPException(status_code=401, detail=detail)
+    user = store.get_user_account(sid)
+    if not user:
+        raise HTTPException(status_code=401, detail=detail)
+    return user
+
+
 @app.get("/api/conversations/{conversation_id}/messages")
 def get_conversation_messages(conversation_id: str, request: Request):
-    """Return the stored per-message history for a conversation (section 3)."""
-    return store.get_messages(f"{request.state.anon_id}:{conversation_id}")
+    """Return the stored per-message history for a conversation owned by the signed-in user."""
+    user = _require_authenticated_user(request)
+    return store.get_conversation_messages_for_owner(conversation_id, owner_id=user["id"])
 
 
 @app.get("/api/conversations")
 def list_conversations(request: Request):
-    """List saved chats that have exchanged at least one message."""
-    return store.list_conversations(owner_id=request.state.anon_id)
+    """List saved chats owned by the currently signed-in user."""
+    user = _require_authenticated_user(request)
+    return store.list_conversations(owner_id=user["id"])
 
 
 @app.delete("/api/conversations/{conversation_id}")
 def delete_conversation_endpoint(conversation_id: str, request: Request):
-    """Delete a conversation owned by the current session/user."""
-    deleted = store.delete_conversation(conversation_id, owner_id=request.state.anon_id)
+    """Delete a conversation owned by the currently signed-in user."""
+    user = _require_authenticated_user(request)
+    deleted = store.delete_conversation(conversation_id, owner_id=user["id"])
     if not deleted:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return {"deleted": True, "id": conversation_id}
@@ -2010,8 +2034,10 @@ def _issue_session_cookies(response: Response, request: Request, sid: str) -> No
 
 
 @app.get("/api/auth/me")
-def auth_me(request: Request):
+def auth_me(request: Request, response: Response):
     """Return the currently signed-in user profile, or authenticated=False for anonymous sessions."""
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
     user = store.get_user_account(getattr(request.state, "anon_id", ""))
     return {"authenticated": bool(user), "user": user}
 
@@ -2065,6 +2091,188 @@ def auth_update_profile(payload: dict, request: Request):
     if not updated:
         raise HTTPException(status_code=404, detail="User account not found.")
     return {"authenticated": True, "user": updated}
+
+
+def _google_oauth_config() -> tuple[str, str]:
+    client_id = (os.environ.get("GOOGLE_CLIENT_ID") or "").strip()
+    client_secret = (os.environ.get("GOOGLE_CLIENT_SECRET") or "").strip()
+    return client_id, client_secret
+
+
+def _google_redirect_uri(request: Request) -> str:
+    explicit = (os.environ.get("GOOGLE_REDIRECT_URI") or "").strip()
+    if explicit:
+        return explicit
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc).split(",")[0].strip()
+    return f"{proto}://{host}/api/auth/google/callback"
+
+
+def _sign_oauth_state(nonce: str, exp: int) -> str:
+    payload = f"{nonce}.{exp}"
+    sig = hmac.new(SESSION_SIGNING_SECRET, payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def _verify_oauth_state(token: str) -> bool:
+    parts = str(token or "").split(".")
+    if len(parts) != 3:
+        return False
+    nonce, exp_str, sig = parts
+    if not nonce or not exp_str.isdigit():
+        return False
+    if int(exp_str) < int(time.time()):
+        return False
+    expected = hmac.new(SESSION_SIGNING_SECRET, f"{nonce}.{exp_str}".encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, sig)
+
+
+@app.get("/api/auth/google/config")
+def google_auth_config():
+    """Report whether Google Sign-In is configured on the server (never exposing secrets)."""
+    client_id, client_secret = _google_oauth_config()
+    return {
+        "enabled": bool(client_id and client_secret),
+        "tokenSignInEnabled": bool(client_id),
+        "clientId": client_id or None,
+    }
+
+
+@app.get("/api/auth/google/start")
+def google_auth_start(request: Request):
+    """Initiate Google OAuth 2.0 Authorization Code flow."""
+    client_id, client_secret = _google_oauth_config()
+    if not client_id or not client_secret:
+        accept = (request.headers.get("accept") or "").lower()
+        if "application/json" in accept and "text/html" not in accept:
+            raise HTTPException(
+                status_code=503,
+                detail="Google Sign-In is not configured on this server (missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).",
+            )
+        return RedirectResponse(url="/signin?error=google_not_configured", status_code=302)
+
+    state = _sign_oauth_state(secrets.token_urlsafe(16), int(time.time()) + 600)
+    redirect_uri = _google_redirect_uri(request)
+    query = urllib.parse.urlencode({
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "openid email profile",
+        "state": state,
+        "prompt": "select_account",
+    })
+    resp = RedirectResponse(url=f"https://accounts.google.com/o/oauth2/v2/auth?{query}", status_code=302)
+    is_secure = os.environ.get("VERCEL_ENV") == "production" or request.url.scheme == "https"
+    resp.set_cookie(
+        "atlas_oauth_state",
+        state,
+        max_age=600,
+        httponly=True,
+        samesite="lax",
+        secure=is_secure,
+        path="/",
+    )
+    return resp
+
+
+@app.get("/api/auth/google/callback")
+def google_auth_callback(
+    request: Request,
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+    error: Optional[str] = None,
+):
+    """Complete Google OAuth callback, persist user in backend store, and issue session cookie."""
+    if error:
+        return RedirectResponse(url="/signin?error=google_cancelled", status_code=302)
+
+    cookie_state = request.cookies.get("atlas_oauth_state", "")
+    if not state or not cookie_state or not hmac.compare_digest(state, cookie_state) or not _verify_oauth_state(state):
+        return RedirectResponse(url="/signin?error=google_state_invalid", status_code=302)
+
+    client_id, client_secret = _google_oauth_config()
+    if not client_id or not client_secret or not code:
+        return RedirectResponse(url="/signin?error=google_not_configured", status_code=302)
+
+    try:
+        token_body = urllib.parse.urlencode({
+            "code": code,
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "redirect_uri": _google_redirect_uri(request),
+            "grant_type": "authorization_code",
+        }).encode("utf-8")
+        token_req = urllib.request.Request(
+            "https://oauth2.googleapis.com/token",
+            data=token_body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            method="POST",
+        )
+        with urllib.request.urlopen(token_req, timeout=10) as token_resp:
+            token_data = json.loads(token_resp.read().decode("utf-8"))
+
+        access_token = token_data.get("access_token")
+        if not access_token:
+            return RedirectResponse(url="/signin?error=google_auth_failed", status_code=302)
+
+        user_req = urllib.request.Request(
+            "https://openidconnect.googleapis.com/v1/userinfo",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        with urllib.request.urlopen(user_req, timeout=10) as user_resp:
+            profile = json.loads(user_resp.read().decode("utf-8"))
+
+        email = str(profile.get("email") or "").strip().lower()
+        email_verified = profile.get("email_verified") is True or str(profile.get("email_verified")).lower() == "true"
+        if not email or not email_verified:
+            return RedirectResponse(url="/signin?error=google_email_unverified", status_code=302)
+
+        display_name = str(profile.get("name") or profile.get("given_name") or email.split("@")[0]).strip()
+        sub = str(profile.get("sub") or "").strip()
+        user = store.upsert_oauth_user(email=email, display_name=display_name, provider="google", provider_sub=sub)
+
+        resp = RedirectResponse(url="/atlas", status_code=302)
+        _issue_session_cookies(resp, request, user["id"])
+        resp.delete_cookie("atlas_oauth_state", path="/")
+        return resp
+    except Exception as exc:
+        logger.error("[GOOGLE OAUTH ERROR] error_type=%s", type(exc).__name__)
+        return RedirectResponse(url="/signin?error=google_auth_failed", status_code=302)
+
+
+@app.post("/api/auth/google/token")
+def google_auth_id_token(payload: dict, request: Request, response: Response):
+    """Verify a Google Identity Services ID token and issue an Atlas session cookie."""
+    client_id, _ = _google_oauth_config()
+    if not client_id:
+        raise HTTPException(status_code=503, detail="Google Sign-In is not configured on this server.")
+    credential = str((payload or {}).get("credential") or "").strip()
+    if not credential:
+        raise HTTPException(status_code=400, detail="Google credential token is required.")
+    try:
+        verify_url = "https://oauth2.googleapis.com/tokeninfo?" + urllib.parse.urlencode({"id_token": credential})
+        with urllib.request.urlopen(verify_url, timeout=10) as resp:
+            info = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        logger.error("[GOOGLE TOKEN VERIFY ERROR] error_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=401, detail="Invalid Google credential.")
+
+    if str(info.get("aud") or "") != client_id:
+        raise HTTPException(status_code=401, detail="Google token audience mismatch.")
+    email = str(info.get("email") or "").strip().lower()
+    email_verified = info.get("email_verified") is True or str(info.get("email_verified")).lower() == "true"
+    if not email or not email_verified:
+        raise HTTPException(status_code=401, detail="Verified Google email is required.")
+
+    display_name = str(info.get("name") or info.get("given_name") or email.split("@")[0]).strip()
+    user = store.upsert_oauth_user(
+        email=email,
+        display_name=display_name,
+        provider="google",
+        provider_sub=str(info.get("sub") or ""),
+    )
+    _issue_session_cookies(response, request, user["id"])
+    return {"authenticated": True, "user": user}
 
 
 @app.post("/api/files/analyze")
@@ -2376,6 +2584,8 @@ async def start_research(
     file: Optional[UploadFile] = File(None)
 ):
     try:
+        if _is_chat_auth_required():
+            _require_authenticated_user(request, detail="Please sign in to start research.")
         if os.environ.get("VERCEL"):
             raise HTTPException(status_code=503, detail="Long-running research requires the persistent Atlas worker.")
         # Validate Research Objective
@@ -2470,7 +2680,7 @@ def _authorize_project(project_id: str, request: Request) -> Dict[str, Any]:
     """
     anon_id = getattr(request.state, "anon_id", "anonymous") if request else "anonymous"
     try:
-        if store.project_owned_by(project_id, anon_id) is False:
+        if store.project_owned_by(project_id, anon_id) is not True:
             raise HTTPException(status_code=404, detail="Project not found")
         proj = store.get_project(project_id)
     except HTTPException:

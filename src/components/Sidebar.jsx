@@ -1,492 +1,1108 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import AtlasLogo from './AtlasLogo';
+import React, { useState } from "react";
+import { motion } from "framer-motion";
 
-/**
- * Sidebar Navigation & Mobile Drawer:
- * Fixed 328px left rail on desktop, 86vw slide-in drawer on mobile.
- */
-export default function Sidebar({
-  activeNav = 'research',
-  onSelectNav,
-  onNewQuestion,
-  onOpenSettings,
-  isMobileOpen = false,
-  onMobileClose,
-  historyItems = [],
-  activeConversationId = null,
-  onSelectHistoryItem,
-  onDeleteHistoryItem,
-  currentUser = null,
-  onOpenAuth,
-  onSignOut,
-  onRenameUser,
-  theme = 'system',
-  onThemeChange,
-  isOpen = true,
-  onToggleSidebar,
-}) {
-  const [historySearch, setHistorySearch] = useState('');
-  const [isRenaming, setIsRenaming] = useState(false);
-  const [nameDraft, setNameDraft] = useState('');
-  const [renameBusy, setRenameBusy] = useState(false);
-  const [renameError, setRenameError] = useState('');
+var TOKENS = {
+  sans: '"Inter","Segoe UI",-apple-system,system-ui,sans-serif',
+  mono: '"SF Mono",ui-monospace,Menlo,monospace',
+  bg: "#F4F4F2",
+  card: "#FFFFFF",
+  ink: "#0D0C0A",
+  ink2: "#44403B",
+  ink3: "#A8A29E",
+  line: "#E9E7E1",
+  yellow: "#FFD800",
+  amber: "#B8890A",
+  amberBright: "#FFB000",
+  hover: "rgba(0,0,0,0.035)",
+  chip: "#FCF7DF",
+  backdrop: "#E9E7E1",
+};
 
-  const filteredHistory = useMemo(() => {
-    const q = historySearch.trim().toLowerCase();
-    if (!q) return historyItems;
-    return historyItems.filter((chat) => {
-      const label = typeof (chat.title || chat.question) === 'string'
-        ? (chat.title || chat.question)
-        : (chat.title?.main || '');
-      return label.toLowerCase().includes(q);
-    });
-  }, [historyItems, historySearch]);
+var LOGO_TILES = [
+  TOKENS.amberBright,
+  TOKENS.ink,
+  TOKENS.amberBright,
+  TOKENS.yellow,
+  TOKENS.yellow,
+  TOKENS.amberBright,
+];
 
-  const startRename = () => {
-    setNameDraft(currentUser?.displayName || '');
-    setRenameError('');
-    setIsRenaming(true);
-  };
+function IconAtom(props) {
+  var size = props.size || 15;
+  var color = props.color || "currentColor";
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" style={props.style}>
+      <circle cx="8" cy="8" r="1.5" fill={color} />
+      <ellipse cx="8" cy="8" rx="6" ry="2.6" stroke={color} strokeWidth="1.3" transform="rotate(35 8 8)" />
+      <ellipse cx="8" cy="8" rx="6" ry="2.6" stroke={color} strokeWidth="1.3" transform="rotate(-35 8 8)" />
+    </svg>
+  );
+}
 
-  const submitRename = async (e) => {
-    e?.preventDefault();
-    const trimmed = nameDraft.trim();
-    if (!trimmed) {
-      setRenameError('Name cannot be empty.');
-      return;
-    }
-    setRenameBusy(true);
-    setRenameError('');
-    try {
-      await onRenameUser?.(trimmed);
-      setIsRenaming(false);
-    } catch (err) {
-      setRenameError(err?.message || 'Could not update name.');
-    } finally {
-      setRenameBusy(false);
-    }
-  };
-  useEffect(() => {
-    if (!isMobileOpen) return undefined;
-    const closeOnEscape = (event) => { if (event.key === 'Escape') onMobileClose?.(); };
-    document.addEventListener('keydown', closeOnEscape);
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.removeEventListener('keydown', closeOnEscape);
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [isMobileOpen, onMobileClose]);
-  const navItems = [
-    {
-      id: 'research',
-      label: 'Research',
-      icon: <AtlasLogo className="w-4 h-4" />,
-    },
-    {
-      id: 'experiments',
-      label: 'Experiments',
-      icon: (
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M9 3v2m6-2v2M9 19v2m6-2v2M3 9h2m-2 6h2m14-6h2m-2 6h2" />
-          <rect x="7" y="7" width="10" height="10" rx="2" />
-        </svg>
-      ),
-    },
-    {
-      id: 'sources',
-      label: 'Sources',
-      icon: (
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-        </svg>
-      ),
-    },
-    {
-      id: 'hypotheses',
-      label: 'Hypotheses',
-      icon: (
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 1 1 7.072 0l-.548.547A3.374 3.374 0 0 0 14 18.469V19a2 2 0 1 1-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
-        </svg>
-      ),
-    },
-    {
-      id: 'reports',
-      label: 'Reports',
-      icon: (
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-          <polyline points="14 2 14 8 20 8" />
-          <line x1="16" y1="13" x2="8" y2="13" />
-          <line x1="16" y1="17" x2="8" y2="17" />
-          <polyline points="10 9 9 9 8 9" />
-        </svg>
-      ),
-    },
-    {
-      id: 'history',
-      label: 'History',
-      icon: (
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="10" />
-          <polyline points="12 6 12 12 16 14" />
-        </svg>
-      ),
-    },
-    {
-      id: 'training',
-      label: 'Model Training',
-      icon: (
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
-        </svg>
-      ),
-    },
+function IconPlus(props) {
+  var size = props.size || 14;
+  var color = props.color || "currentColor";
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" style={props.style}>
+      <path d="M8 2.5v11M2.5 8h11" stroke={color} strokeWidth="1.7" strokeLinecap="square" />
+    </svg>
+  );
+}
+
+function IconMicroscope(props) {
+  var size = props.size || 14;
+  var color = props.color || "currentColor";
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" style={props.style}>
+      <path d="M6.5 2.5h3v5h-3z" stroke={color} strokeWidth="1.4" />
+      <path d="M8 7.5v2M5 13.5h6M10.5 5.5a3.5 3.5 0 0 1 0 7H8" stroke={color} strokeWidth="1.4" strokeLinecap="square" />
+    </svg>
+  );
+}
+
+function IconClock(props) {
+  var size = props.size || 14;
+  var color = props.color || "currentColor";
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" style={props.style}>
+      <circle cx="8" cy="8" r="5.75" stroke={color} strokeWidth="1.4" />
+      <path d="M8 4.75V8l2.5 1.5" stroke={color} strokeWidth="1.4" strokeLinecap="square" />
+    </svg>
+  );
+}
+
+function IconPulseChart(props) {
+  var size = props.size || 14;
+  var color = props.color || "currentColor";
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" style={props.style}>
+      <path d="M1.5 8.5h2.7l1.6-4.5 2.6 8 1.9-5 1.2 1.5h3" stroke={color} strokeWidth="1.4" strokeLinecap="square" strokeLinejoin="miter" />
+    </svg>
+  );
+}
+
+function IconSettingsWrench(props) {
+  var size = props.size || 14;
+  var color = props.color || "currentColor";
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" style={props.style}>
+      <path d="M10.8 2.2a3.2 3.2 0 0 0-3.9 4.4L2.5 11l2.5 2.5 4.4-4.4a3.2 3.2 0 0 0 4.4-3.9l-1.9 1.9-1.5-1.5 1.9-1.9Z" stroke={color} strokeWidth="1.4" strokeLinejoin="miter" />
+    </svg>
+  );
+}
+
+function IconPen(props) {
+  var size = props.size || 13;
+  var color = props.color || "currentColor";
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" style={props.style}>
+      <path d="M11.5 2.2 13.8 4.5 5.3 13H3v-2.3l8.5-8.5Z" stroke={color} strokeWidth="1.4" strokeLinejoin="miter" />
+    </svg>
+  );
+}
+
+function IconPowerOff(props) {
+  var size = props.size || 13;
+  var color = props.color || "currentColor";
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" style={props.style}>
+      <path d="M8 2v5" stroke={color} strokeWidth="1.5" strokeLinecap="square" />
+      <path d="M4.6 4.2a5.25 5.25 0 1 0 6.8 0" stroke={color} strokeWidth="1.5" strokeLinecap="square" />
+    </svg>
+  );
+}
+
+function IconMoon(props) {
+  var size = props.size || 14;
+  var color = props.color || "currentColor";
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" style={props.style}>
+      <path d="M12.8 10.2A5.5 5.5 0 0 1 5.8 3.2a5.5 5.5 0 1 0 7 7Z" stroke={color} strokeWidth="1.4" strokeLinejoin="miter" />
+    </svg>
+  );
+}
+
+function IconChevronDown(props) {
+  var size = props.size || 15;
+  var color = props.color || "currentColor";
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" style={props.style}>
+      <path d="M4 6l4 4 4-4" stroke={color} strokeWidth="1.5" strokeLinecap="square" strokeLinejoin="miter" />
+    </svg>
+  );
+}
+
+function NavItem(props) {
+  var active = props.active;
+  var Icon = props.icon;
+  var label = props.label;
+  var onClick = props.onClick;
+
+  return (
+    <motion.button
+      type="button"
+      onClick={onClick}
+      whileHover={{ x: 4 }}
+      transition={{ type: "spring", stiffness: 400, damping: 22 }}
+      style={{
+        position: "relative",
+        width: "100%",
+        textAlign: "left",
+        display: "flex",
+        alignItems: "center",
+        gap: 12,
+        padding: "10px 14px",
+        borderRadius: 12,
+        border: "none",
+        background: "transparent",
+        cursor: "pointer",
+        fontFamily: TOKENS.sans,
+        zIndex: 1,
+      }}
+    >
+      {active && (
+        <motion.span
+          layoutId="navpill"
+          transition={{ type: "spring", stiffness: 400, damping: 32 }}
+          style={{
+            position: "absolute",
+            inset: 0,
+            backgroundColor: TOKENS.ink,
+            borderRadius: 12,
+            zIndex: -1,
+          }}
+        />
+      )}
+      {active && (
+        <motion.span
+          layoutId="navdot"
+          transition={{ type: "spring", stiffness: 400, damping: 32 }}
+          style={{
+            position: "absolute",
+            right: 12,
+            width: 6,
+            height: 6,
+            borderRadius: "50%",
+            backgroundColor: TOKENS.yellow,
+          }}
+        />
+      )}
+      <span
+        style={{
+          width: 26,
+          height: 26,
+          borderRadius: 8,
+          backgroundColor: active ? TOKENS.yellow : "transparent",
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          flexShrink: 0,
+        }}
+      >
+        <Icon size={14} color={active ? TOKENS.ink : TOKENS.ink2} />
+      </span>
+      <span
+        style={{
+          fontSize: 13.5,
+          fontWeight: active ? 600 : 500,
+          color: active ? "#FFFFFF" : TOKENS.ink2,
+          whiteSpace: "nowrap",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+        }}
+      >
+        {label}
+      </span>
+    </motion.button>
+  );
+}
+
+export default function Sidebar(props) {
+  var safeProps = props || {};
+  var propActiveNav = safeProps.activeNav;
+  var onSelectNav = safeProps.onSelectNav;
+  var onNewQuestion = safeProps.onNewQuestion;
+  var onOpenSettings = safeProps.onOpenSettings;
+  var isMobileOpen = Boolean(safeProps.isMobileOpen);
+  var onMobileClose = safeProps.onMobileClose;
+  var historyItems = Array.isArray(safeProps.historyItems) ? safeProps.historyItems : [];
+  var activeConversationId = safeProps.activeConversationId;
+  var onSelectHistoryItem = safeProps.onSelectHistoryItem;
+  var currentUser = safeProps.currentUser || null;
+  var onOpenAuth = safeProps.onOpenAuth;
+  var onSignOut = safeProps.onSignOut;
+  var onRenameUser = safeProps.onRenameUser;
+  var propTheme = safeProps.theme;
+  var onThemeChange = safeProps.onThemeChange;
+  var isOpen = safeProps.isOpen !== undefined ? Boolean(safeProps.isOpen) : true;
+  var onToggleSidebar = safeProps.onToggleSidebar;
+
+  var localNavState = useState(propActiveNav || "research");
+  var localNav = localNavState[0];
+  var setLocalNav = localNavState[1];
+
+  var localDarkState = useState(propTheme === "dark");
+  var localDark = localDarkState[0];
+  var setLocalDark = localDarkState[1];
+
+  var renamingState = useState(false);
+  var isRenaming = renamingState[0];
+  var setIsRenaming = renamingState[1];
+
+  var nameDraftState = useState("");
+  var nameDraft = nameDraftState[0];
+  var setNameDraft = nameDraftState[1];
+
+  var renameBusyState = useState(false);
+  var renameBusy = renameBusyState[0];
+  var setRenameBusy = renameBusyState[1];
+
+  var renameErrorState = useState("");
+  var renameError = renameErrorState[0];
+  var setRenameError = renameErrorState[1];
+
+  var activeSection = propActiveNav || localNav;
+  var isDark = propTheme ? propTheme === "dark" : localDark;
+  var visibleHistory = currentUser ? historyItems.slice(0, 6) : [];
+  var userDisplayName = (currentUser && currentUser.displayName) || "TOSHIT SAI GALAM";
+  var userEmail = (currentUser && currentUser.email) || "";
+  var userInitial = String(userDisplayName || "A").trim().charAt(0).toUpperCase() || "A";
+  var navItems = [
+    { id: "research", label: "Research", icon: IconMicroscope },
+    { id: "history", label: "History", icon: IconClock },
+    { id: "training", label: "Model Training", icon: IconPulseChart },
+    { id: "settings", label: "Settings", icon: IconSettingsWrench },
   ];
 
-  const content = (
-    <div style={{ width: 'var(--sidebar-w, 328px)', minWidth: 'var(--sidebar-w, 328px)', flex: '0 0 var(--sidebar-w, 328px)' }} className="sidebar-inner relative flex min-w-0 flex-col h-full select-none bg-[var(--bg-left-nav)] box-border whitespace-nowrap">
-      {/* Top Header & New Chat Action */}
-      <div className="w-full box-border px-[19px] pt-[20px] pb-0 shrink-0">
-        {/* Brand Mark & Title */}
-          <div className="flex items-center justify-between gap-2 px-1 pt-1">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="grid grid-cols-3 gap-[2px] w-[31px] h-5 shrink-0" aria-hidden="true">
-              <i className="rounded-[1px] bg-[#FFD800]" /><i className="rounded-[1px] bg-[#0D0C0A]" /><i className="rounded-[1px] bg-[#FFD800]" />
-              <i className="rounded-[1px] bg-[#FFD800]" /><i className="rounded-[1px] bg-[#FFD800]" /><i className="rounded-[1px] bg-[#FFD800]" />
-            </span>
-            <div className="min-w-0">
-              <span className="font-bold text-[19px] tracking-normal text-[var(--text-main)] block leading-none truncate font-sans">
-                Atlas
-              </span>
-            </div>
-          </div>
-
-          {onToggleSidebar && (
-            <button type="button" onClick={onToggleSidebar} aria-label="Hide sidebar" title="Hide sidebar" className="hidden md:flex absolute top-4 right-[19px] h-9 w-9 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-main)]">
-              <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/></svg>
-            </button>
-          )}
-
-          {/* Close drawer button for mobile */}
-          {onMobileClose && (
+  if (!isOpen && !isMobileOpen) {
+    return (
+      <div className="hidden md:flex h-screen shrink-0">
+        <aside
+          aria-label="Collapsed sidebar"
+          style={{
+            width: 56,
+            height: "100%",
+            backgroundColor: TOKENS.bg,
+            borderRight: "1px solid " + TOKENS.line,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "space-between",
+            padding: "16px 0 14px",
+            fontFamily: TOKENS.sans,
+            boxSizing: "border-box",
+          }}
+        >
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
             <button
               type="button"
-              onClick={onMobileClose}
-              aria-label="Close navigation"
-              className="md:hidden p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+              aria-label="Open sidebar"
+              title="Open sidebar"
+              onClick={function () {
+                if (typeof onToggleSidebar === "function") onToggleSidebar();
+              }}
+              onMouseEnter={applyIconBtnHover}
+              onMouseLeave={clearIconBtnHover}
+              style={{
+                width: 36,
+                height: 36,
+                border: "none",
+                borderRadius: 10,
+                background: "transparent",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+              }}
             >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" stroke={TOKENS.ink2} strokeWidth="1.4" />
+                <path d="M5.75 2.5v11" stroke={TOKENS.ink2} strokeWidth="1.4" />
               </svg>
             </button>
-          )}
-        </div>
 
-        {/* New Chat Control */}
-        <button
-          type="button"
-          onClick={() => {
-            onNewQuestion();
-            onMobileClose?.();
-          }}
-          className="mt-[20px] w-full h-[51px] py-2.5 px-3 rounded-2xl bg-[var(--surface)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[var(--text-main)] text-[16px] font-semibold flex items-center justify-center gap-2.5 btn-transition cursor-pointer shadow-sm font-sans"
-          aria-label="New chat"
-        >
-          <svg className="w-4 h-4 text-[var(--text-main)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
-            <line x1="12" y1="5" x2="12" y2="19" />
-            <line x1="5" y1="12" x2="19" y2="12" />
-          </svg>
-          New chat
-        </button>
-      </div>
+            <button
+              type="button"
+              aria-label="New chat"
+              title="New chat"
+              onClick={handleNewChatClick}
+              onMouseEnter={applyIconBtnHover}
+              onMouseLeave={clearIconBtnHover}
+              style={{
+                width: 36,
+                height: 36,
+                border: "1px solid " + TOKENS.line,
+                borderRadius: 10,
+                backgroundColor: TOKENS.card,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+              }}
+            >
+              <IconPlus size={14} color={TOKENS.ink} />
+            </button>
 
-      {(!historyItems || historyItems.length === 0) && <div className="mt-4 h-4 shrink-0 bg-[var(--surface-alt)] border-b border-[var(--border-subtle)]" aria-hidden="true" />}
-
-      {/* Navigation & History List */}
-      <nav className="sidebar-scroll-area flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-1" aria-label="Primary navigation">
-        {historyItems && historyItems.length > 3 && (
-          <div className="px-1 pb-2">
-            <input
-              type="search"
-              value={historySearch}
-              onChange={(e) => setHistorySearch(e.target.value)}
-              placeholder="Search chats…"
-              aria-label="Search chat history"
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] px-3 py-1.5 text-xs text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-amber)]"
-            />
+            {navItems.map(function (nav) {
+              var Icon = nav.icon;
+              var active = activeSection === nav.id;
+              return (
+                <button
+                  key={nav.id}
+                  type="button"
+                  aria-label={nav.label}
+                  title={nav.label}
+                  onClick={function () {
+                    handleNavClick(nav.id);
+                  }}
+                  style={{
+                    width: 36,
+                    height: 36,
+                    border: "none",
+                    borderRadius: 10,
+                    backgroundColor: active ? TOKENS.ink : "transparent",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                  }}
+                >
+                  <Icon size={15} color={active ? TOKENS.yellow : TOKENS.ink2} />
+                </button>
+              );
+            })}
           </div>
-        )}
 
-        {/* Recent Chat History Items */}
-        <div className="space-y-1">
-          <div className="flex items-center justify-between px-2 text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)] mb-1 font-sans">
-            <span>History</span>
-            {historyItems.length > 0 && (
+          <div>
+            {currentUser ? (
               <button
                 type="button"
-                onClick={() => {
-                  onSelectNav?.('history');
-                  onMobileClose?.();
+                aria-label={userDisplayName}
+                title={userDisplayName}
+                onClick={function () {
+                  if (typeof onToggleSidebar === "function") onToggleSidebar();
                 }}
-                className="text-[11px] normal-case tracking-normal text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer"
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: "50%",
+                  border: "none",
+                  backgroundColor: TOKENS.yellow,
+                  color: TOKENS.ink,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: "pointer",
+                }}
               >
-                View all ({historyItems.length})
+                {userInitial}
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label="Sign in"
+                title="Sign in"
+                onClick={function () {
+                  if (typeof onOpenAuth === "function") onOpenAuth("signin");
+                }}
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: "50%",
+                  border: "1px solid " + TOKENS.line,
+                  backgroundColor: TOKENS.card,
+                  color: TOKENS.ink,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: "pointer",
+                }}
+              >
+                In
               </button>
             )}
           </div>
+        </aside>
+      </div>
+    );
+  }
 
-          {filteredHistory.length === 0 ? (
-            <p className="px-2 py-2 text-xs text-[var(--text-muted)] whitespace-normal">
-              {historyItems.length === 0 ? 'No saved chats yet.' : 'No matching chats.'}
-            </p>
-          ) : (
-            filteredHistory.slice(0, 25).map((chat, idx) => {
-              const chatId = chat.conversationId || chat.id;
-              const isActive = activeConversationId && chatId === activeConversationId;
-              const label = typeof (chat.title || chat.question) === 'string'
-                ? (chat.title || chat.question)
-                : (chat.title?.main || 'Untitled chat');
+  function handleNavClick(id) {
+    setLocalNav(id);
+    if (id === "settings") {
+      if (typeof onOpenSettings === "function") {
+        onOpenSettings();
+      }
+      if (typeof onMobileClose === "function") {
+        onMobileClose();
+      }
+      return;
+    }
+    if (typeof onSelectNav === "function") {
+      onSelectNav(id);
+    }
+    if (typeof onMobileClose === "function") {
+      onMobileClose();
+    }
+  }
+
+  function handleNewChatClick() {
+    setLocalNav("research");
+    if (typeof onNewQuestion === "function") {
+      onNewQuestion();
+    }
+    if (typeof onSelectNav === "function") {
+      onSelectNav("research");
+    }
+    if (typeof onMobileClose === "function") {
+      onMobileClose();
+    }
+  }
+
+  function handleThemeToggle() {
+    if (typeof onThemeChange === "function") {
+      onThemeChange();
+    } else {
+      setLocalDark(!localDark);
+    }
+  }
+
+  function startRename() {
+    setNameDraft((currentUser && currentUser.displayName) || "");
+    setRenameError("");
+    setIsRenaming(true);
+  }
+
+  function submitRename(e) {
+    if (e && typeof e.preventDefault === "function") {
+      e.preventDefault();
+    }
+    var trimmed = String(nameDraft || "").trim();
+    if (!trimmed) {
+      setRenameError("Name cannot be empty.");
+      return;
+    }
+    if (typeof onRenameUser !== "function") {
+      setIsRenaming(false);
+      return;
+    }
+    setRenameBusy(true);
+    setRenameError("");
+    Promise.resolve()
+      .then(function () {
+        return onRenameUser(trimmed);
+      })
+      .then(function () {
+        setIsRenaming(false);
+      })
+      .catch(function (err) {
+        setRenameError((err && err.message) || "Could not update name.");
+      })
+      .finally(function () {
+        setRenameBusy(false);
+      });
+  }
+
+  function applyIconBtnHover(e) {
+    if (e && e.currentTarget) {
+      e.currentTarget.style.backgroundColor = TOKENS.hover;
+      e.currentTarget.style.transform = "translateY(-1px)";
+    }
+  }
+
+  function clearIconBtnHover(e) {
+    if (e && e.currentTarget) {
+      e.currentTarget.style.backgroundColor = "transparent";
+      e.currentTarget.style.transform = "translateY(0)";
+    }
+  }
+
+  var panel = (
+    <motion.aside
+      initial={{ opacity: 0, y: 16 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ type: "spring", stiffness: 90, damping: 16 }}
+      style={{
+        width: 280,
+        height: "100%",
+        backgroundColor: TOKENS.bg,
+        borderRight: "1px solid " + TOKENS.line,
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
+        fontFamily: TOKENS.sans,
+        flexShrink: 0,
+        boxSizing: "border-box",
+      }}
+    >
+      {/* HEADER */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          padding: "18px 16px 12px",
+        }}
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+          }}
+        >
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(3, 9px)",
+              gap: 3,
+            }}
+          >
+            {LOGO_TILES.map(function (tileColor, i) {
               return (
-                <div
-                  key={chatId || idx}
-                  className={`group flex items-center gap-1 rounded-xl pr-1 transition-colors ${
-                    isActive
-                      ? 'bg-[var(--surface)] text-[var(--text-main)] shadow-xs border-l-2 border-[var(--accent-amber)]'
-                      : 'text-[var(--text-body)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectHistoryItem?.(chat);
-                      onMobileClose?.();
+                <div key={i} style={{ width: 9, height: 9 }}>
+                  <motion.div
+                    animate={{
+                      scale: [1, 0.72, 1],
+                      opacity: [1, 0.5, 1],
                     }}
-                    className="flex-1 min-w-0 text-left px-2.5 py-2 text-[13px] truncate cursor-pointer font-normal"
-                    title={label}
-                  >
-                    {label}
-                  </button>
-                  {onDeleteHistoryItem && chatId && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteHistoryItem(chatId);
-                      }}
-                      aria-label={`Delete ${label}`}
-                      title="Delete chat"
-                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded-md text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 transition-opacity cursor-pointer shrink-0"
-                    >
-                      <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                        <polyline points="3 6 5 6 21 6" />
-                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                      </svg>
-                    </button>
-                  )}
+                    transition={{
+                      duration: 2.6,
+                      repeat: Infinity,
+                      ease: "easeInOut",
+                      delay: i * 0.35,
+                    }}
+                    style={{
+                      width: 9,
+                      height: 9,
+                      backgroundColor: tileColor,
+                      borderRadius: 1,
+                    }}
+                  />
                 </div>
               );
-            })
-          )}
+            })}
+          </div>
+          <span
+            style={{
+              fontSize: 16,
+              fontWeight: 700,
+              color: TOKENS.ink,
+              letterSpacing: "-0.01em",
+            }}
+          >
+            Atlas
+          </span>
         </div>
 
-        <div className="pt-3 mt-2 border-t border-[var(--border-subtle)] space-y-0.5">
-          <div className="px-2 text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)] mb-1 font-sans">
-            Workspace
+        <motion.button
+          type="button"
+          aria-label="Collapse sidebar"
+          title="Collapse sidebar"
+          whileHover={{ y: -1 }}
+          onClick={function () {
+            if (isMobileOpen && typeof onMobileClose === "function") {
+              onMobileClose();
+            } else if (typeof onToggleSidebar === "function") {
+              onToggleSidebar();
+            }
+          }}
+          style={{
+            border: "none",
+            background: "transparent",
+            padding: 4,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            cursor: "pointer",
+            color: TOKENS.ink3,
+          }}
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" stroke={TOKENS.ink3} strokeWidth="1.4" />
+            <path d="M5.75 2.5v11" stroke={TOKENS.ink3} strokeWidth="1.4" />
+          </svg>
+        </motion.button>
+      </div>
+
+      {/* NEW CHAT BUTTON */}
+      <div style={{ padding: "2px 12px 12px" }}>
+        <motion.button
+          type="button"
+          onClick={handleNewChatClick}
+          whileHover={{
+            y: -2,
+            boxShadow: "0 8px 22px rgba(20,18,10,0.12)",
+          }}
+          whileTap={{ scale: 0.98 }}
+          transition={{ boxShadow: { duration: 0.25 } }}
+          style={{
+            width: "100%",
+            backgroundColor: TOKENS.card,
+            border: "1px solid " + TOKENS.line,
+            borderRadius: 12,
+            padding: "11px 0",
+            fontSize: 13.5,
+            fontWeight: 600,
+            color: TOKENS.ink,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 8,
+            boxShadow: "0 1px 3px rgba(20,18,10,0.05)",
+            cursor: "pointer",
+            fontFamily: TOKENS.sans,
+          }}
+        >
+          <IconPlus size={14} color={TOKENS.ink} />
+          <span>New chat</span>
+        </motion.button>
+      </div>
+
+      {/* HISTORY SECTION */}
+      <div style={{ padding: "0 16px 6px" }}>
+        <div
+          style={{
+            fontFamily: TOKENS.mono,
+            fontSize: 9.5,
+            letterSpacing: "0.14em",
+            color: TOKENS.ink3,
+            marginBottom: 6,
+          }}
+        >
+          HISTORY
+        </div>
+
+        {visibleHistory.length > 0 ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+            {visibleHistory.map(function (item, idx) {
+              var cid = item.conversationId || item.id;
+              var isRowActive = activeConversationId === cid || (!activeConversationId && idx === 0);
+              var title =
+                typeof item.title === "string"
+                  ? item.title
+                  : (item.title && item.title.main) || item.question || "Conversation";
+              return (
+                <motion.button
+                  key={cid || idx}
+                  type="button"
+                  whileHover={{ x: 3 }}
+                  transition={{ type: "spring", stiffness: 400, damping: 22 }}
+                  onClick={function () {
+                    if (typeof onSelectHistoryItem === "function") {
+                      onSelectHistoryItem(item);
+                    }
+                    if (typeof onMobileClose === "function") {
+                      onMobileClose();
+                    }
+                  }}
+                  style={{
+                    width: "100%",
+                    border: "none",
+                    background: "transparent",
+                    padding: "6px 2px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    cursor: "pointer",
+                    textAlign: "left",
+                    fontFamily: TOKENS.sans,
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: 12,
+                      color: isRowActive ? TOKENS.ink2 : TOKENS.ink3,
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      flex: 1,
+                    }}
+                  >
+                    {title}
+                  </span>
+                  {isRowActive && (
+                    <motion.span
+                      animate={{ opacity: [1, 0.25, 1] }}
+                      transition={{ duration: 1.6, repeat: Infinity, ease: "easeInOut" }}
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: "50%",
+                        backgroundColor: TOKENS.amber,
+                        flexShrink: 0,
+                      }}
+                    />
+                  )}
+                </motion.button>
+              );
+            })}
           </div>
-          {navItems.filter((item) => ['research', 'history', 'training'].includes(item.id)).map((item) => {
-            const isActive = activeNav === item.id;
+        ) : (
+          <div
+            style={{
+              fontSize: 11.5,
+              color: TOKENS.ink3,
+              padding: "4px 2px",
+            }}
+          >
+            {currentUser ? "No saved chats yet." : "Sign in to view saved chats."}
+          </div>
+        )}
+      </div>
+
+      {/* Divider */}
+      <div
+        style={{
+          height: 1,
+          backgroundColor: TOKENS.line,
+          margin: "8px 16px",
+        }}
+      />
+
+      {/* WORKSPACE SECTION */}
+      <div style={{ padding: "6px 12px" }}>
+        <div
+          style={{
+            fontFamily: TOKENS.mono,
+            fontSize: 9.5,
+            letterSpacing: "0.14em",
+            color: TOKENS.ink3,
+            margin: "6px 4px 10px",
+          }}
+        >
+          WORKSPACE
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+          {navItems.map(function (nav) {
             return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  onSelectNav(item.id);
-                  onMobileClose?.();
+              <NavItem
+                key={nav.id}
+                icon={nav.icon}
+                label={nav.label}
+                active={activeSection === nav.id}
+                onClick={function () {
+                  handleNavClick(nav.id);
                 }}
-                aria-current={isActive ? 'page' : undefined}
-                className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-left nav-item-transition cursor-pointer ${
-                  isActive
-                    ? 'bg-[var(--surface)] text-[var(--text-main)] font-semibold shadow-xs'
-                    : 'text-[var(--text-body)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)] font-normal'
-                }`}
-              >
-                <span className={isActive ? 'text-[var(--accent-amber)]' : 'text-[var(--text-muted)]'}>
-                  {item.icon}
-                </span>
-                <span className="truncate min-w-0">{item.label}</span>
-              </button>
+              />
             );
           })}
-          {onOpenSettings && (
-            <button
-              type="button"
-              onClick={() => {
-                onOpenSettings();
-                onMobileClose?.();
-              }}
-              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-left text-[var(--text-body)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)] font-normal font-sans cursor-pointer"
-            >
-              <span className="text-[var(--text-muted)]">
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-                  <circle cx="12" cy="12" r="3" />
-                </svg>
-              </span>
-              <span className="truncate min-w-0">Settings</span>
-            </button>
-          )}
         </div>
-      </nav>
+      </div>
 
-      <div className="h-px w-full shrink-0 bg-[var(--border-subtle)]" aria-hidden="true" />
+      {/* FLEX SPACER */}
+      <div style={{ flex: 1 }} />
 
-      {/* Account Section (Sign in / Sign up / Logged-in Profile + Rename) */}
-      <div className="px-3 pt-2.5 pb-1 shrink-0">
+      {/* THEME TOGGLE ROW */}
+      <div
+        style={{
+          padding: "10px 16px",
+          borderTop: "1px solid " + TOKENS.line,
+        }}
+      >
+        <button
+          type="button"
+          onClick={handleThemeToggle}
+          style={{
+            width: "100%",
+            border: "none",
+            background: "transparent",
+            padding: 0,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            cursor: "pointer",
+            fontFamily: TOKENS.sans,
+          }}
+        >
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 8,
+              fontSize: 12.5,
+              color: TOKENS.ink2,
+            }}
+          >
+            <IconMoon size={14} color={TOKENS.ink3} />
+            <span>{isDark ? "Dark theme" : "Light theme"}</span>
+          </span>
+
+          <span
+            style={{
+              position: "relative",
+              width: 34,
+              height: 19,
+              borderRadius: 999,
+              backgroundColor: isDark ? TOKENS.ink : TOKENS.line,
+              transition: "background 0.3s ease",
+              display: "inline-block",
+              flexShrink: 0,
+            }}
+          >
+            <motion.span
+              layout
+              transition={{ type: "spring", stiffness: 500, damping: 30 }}
+              style={{
+                position: "absolute",
+                top: 2.5,
+                left: isDark ? 17 : 3,
+                width: 14,
+                height: 14,
+                borderRadius: "50%",
+                backgroundColor: isDark ? TOKENS.yellow : TOKENS.card,
+                boxShadow: "0 1px 3px rgba(0,0,0,0.2)",
+              }}
+            />
+          </span>
+        </button>
+      </div>
+
+      {/* PROFILE CARD */}
+      <div style={{ margin: "0 12px 12px" }}>
         {currentUser ? (
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] p-2.5 space-y-2">
+          <div
+            style={{
+              backgroundColor: TOKENS.card,
+              border: "1px solid " + TOKENS.line,
+              borderRadius: 14,
+              padding: "10px 12px",
+            }}
+          >
             {isRenaming ? (
-              <form onSubmit={submitRename} className="space-y-1.5">
+              <form onSubmit={submitRename} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 <input
                   type="text"
                   value={nameDraft}
-                  onChange={(e) => setNameDraft(e.target.value)}
+                  onChange={function (e) {
+                    setNameDraft(e.target.value);
+                  }}
                   maxLength={80}
-                  aria-label="New display name"
-                  placeholder="Enter your name"
+                  aria-label="Edit display name"
+                  placeholder="Your name"
                   autoFocus
-                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-main)] px-2.5 py-1.5 text-xs text-[var(--text-main)] focus:outline-none focus:border-[var(--accent-amber)]"
+                  style={{
+                    width: "100%",
+                    borderRadius: 8,
+                    border: "1px solid " + TOKENS.line,
+                    padding: "6px 8px",
+                    fontSize: 12,
+                    color: TOKENS.ink,
+                    backgroundColor: TOKENS.bg,
+                    outline: "none",
+                    boxSizing: "border-box",
+                  }}
                 />
-                {renameError && <p className="text-[11px] text-red-500 whitespace-normal">{renameError}</p>}
-                <div className="flex items-center gap-1.5">
+                {renameError && (
+                  <div style={{ fontSize: 11, color: "#C13A1E" }}>{renameError}</div>
+                )}
+                <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    onClick={function () {
+                      setIsRenaming(false);
+                    }}
+                    style={{
+                      border: "1px solid " + TOKENS.line,
+                      background: TOKENS.card,
+                      borderRadius: 8,
+                      padding: "4px 10px",
+                      fontSize: 11,
+                      color: TOKENS.ink2,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Cancel
+                  </button>
                   <button
                     type="submit"
                     disabled={renameBusy}
-                    className="flex-1 rounded-lg bg-[var(--text-main)] text-[var(--bg-main)] py-1 text-[11px] font-medium cursor-pointer disabled:opacity-60"
+                    style={{
+                      border: "none",
+                      background: TOKENS.ink,
+                      color: TOKENS.yellow,
+                      borderRadius: 8,
+                      padding: "4px 10px",
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: renameBusy ? "wait" : "pointer",
+                    }}
                   >
-                    {renameBusy ? 'Saving…' : 'Save'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsRenaming(false)}
-                    className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer"
-                  >
-                    Cancel
+                    {renameBusy ? "Saving\u2026" : "Save"}
                   </button>
                 </div>
               </form>
             ) : (
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="h-7 w-7 rounded-full bg-[var(--accent-amber)]/20 text-[var(--accent-amber)] text-xs font-semibold flex items-center justify-center shrink-0">
-                    {(currentUser.displayName || currentUser.email || 'U').slice(0, 1).toUpperCase()}
-                  </span>
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-[var(--text-main)] truncate">
-                      {currentUser.displayName || 'Atlas User'}
-                    </div>
-                    <div className="text-[11px] text-[var(--text-muted)] truncate">
-                      {currentUser.email}
-                    </div>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                }}
+              >
+                <div
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: "50%",
+                    backgroundColor: TOKENS.yellow,
+                    color: TOKENS.ink,
+                    fontSize: 12,
+                    fontWeight: 700,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  {userInitial}
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div
+                    style={{
+                      fontSize: 12,
+                      fontWeight: 600,
+                      color: TOKENS.ink,
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {userDisplayName}
                   </div>
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
+                <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
                   <button
                     type="button"
+                    aria-label="Edit display name"
+                    title="Change your name"
                     onClick={startRename}
-                    aria-label="Rename display name"
-                    title="Rename your name"
-                    className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)] cursor-pointer"
+                    onMouseEnter={applyIconBtnHover}
+                    onMouseLeave={clearIconBtnHover}
+                    style={{
+                      border: "none",
+                      background: "transparent",
+                      padding: 5,
+                      borderRadius: 8,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      cursor: "pointer",
+                      transition: "background-color 150ms ease, transform 150ms ease",
+                    }}
                   >
-                    <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                      <path d="M12 20h9" />
-                      <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-                    </svg>
+                    <IconPen size={13} color={TOKENS.ink3} />
                   </button>
                   <button
                     type="button"
-                    onClick={() => onSignOut?.()}
                     aria-label="Sign out"
                     title="Sign out"
-                    className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-red-500 hover:bg-red-500/10 cursor-pointer"
+                    onClick={function () {
+                      if (typeof onSignOut === "function") onSignOut();
+                    }}
+                    onMouseEnter={applyIconBtnHover}
+                    onMouseLeave={clearIconBtnHover}
+                    style={{
+                      border: "none",
+                      background: "transparent",
+                      padding: 5,
+                      borderRadius: 8,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      cursor: "pointer",
+                      transition: "background-color 150ms ease, transform 150ms ease",
+                    }}
                   >
-                    <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-                      <polyline points="16 17 21 12 16 7" />
-                      <line x1="21" y1="12" x2="9" y2="12" />
-                    </svg>
+                    <IconPowerOff size={13} color={TOKENS.ink3} />
                   </button>
                 </div>
               </div>
             )}
           </div>
         ) : (
-          onOpenAuth && (
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenAuth('signin');
-                  onMobileClose?.();
-                }}
-                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] py-2 text-xs font-medium text-[var(--text-main)] transition-colors cursor-pointer"
-              >
-                Sign in
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenAuth('signup');
-                  onMobileClose?.();
-                }}
-                className="rounded-xl bg-[var(--text-main)] text-[var(--bg-main)] hover:opacity-90 py-2 text-xs font-semibold transition-opacity cursor-pointer"
-              >
-                Sign up
-              </button>
-            </div>
-          )
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: 8,
+            }}
+          >
+            <button
+              type="button"
+              onClick={function () {
+                if (typeof onOpenAuth === "function") onOpenAuth("signin");
+                if (typeof onMobileClose === "function") onMobileClose();
+              }}
+              style={{
+                backgroundColor: TOKENS.card,
+                border: "1px solid " + TOKENS.line,
+                borderRadius: 12,
+                padding: "9px 0",
+                fontSize: 12.5,
+                fontWeight: 500,
+                color: TOKENS.ink,
+                cursor: "pointer",
+                fontFamily: TOKENS.sans,
+              }}
+            >
+              Sign in
+            </button>
+            <button
+              type="button"
+              onClick={function () {
+                if (typeof onOpenAuth === "function") onOpenAuth("signup");
+                if (typeof onMobileClose === "function") onMobileClose();
+              }}
+              style={{
+                backgroundColor: TOKENS.ink,
+                border: "none",
+                borderRadius: 12,
+                padding: "9px 0",
+                fontSize: 12.5,
+                fontWeight: 600,
+                color: TOKENS.yellow,
+                cursor: "pointer",
+                fontFamily: TOKENS.sans,
+              }}
+            >
+              Sign up
+            </button>
+          </div>
         )}
       </div>
-
-      {/* Theme switch button */}
-      {onThemeChange && (
-        <div className="px-3 py-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={onThemeChange}
-            className="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs text-[var(--text-secondary)] hover:text-[var(--text-main)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
-            aria-label={`Theme: ${theme}. Switch theme`}
-            title="Switch theme"
-          >
-            <span className="flex items-center gap-2">
-              <span className="theme-toggle-icon" aria-hidden="true">
-                {theme === 'dark' ? <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M20.7 15.3A8.5 8.5 0 0 1 8.7 3.3 8.5 8.5 0 1 0 20.7 15.3Z"/></svg> : theme === 'light' ? <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2m-3.5-7.5-1.4 1.4M6.9 17.1l-1.4 1.4m0-14 1.4 1.4m10.2 10.2 1.4 1.4"/></svg> : <svg className="h-4 w-4" viewBox="0 0 24 24"><path fill="currentColor" d="M12 3a9 9 0 1 0 0 18V3Z"/><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="1.4"/></svg>}
-              </span>
-              <span>{theme === 'dark' ? 'Dark theme' : theme === 'light' ? 'Light theme' : 'System theme'}</span>
-            </span>
-          </button>
-        </div>
-      )}
-    </div>
+    </motion.aside>
   );
+
+  if (isMobileOpen) {
+    return (
+      <div
+        style={{
+          position: "fixed",
+          inset: 0,
+          zIndex: 50,
+          display: "flex",
+          backgroundColor: "rgba(13,12,10,0.45)",
+        }}
+        onClick={function (e) {
+          if (e.target === e.currentTarget && typeof onMobileClose === "function") {
+            onMobileClose();
+          }
+        }}
+      >
+        {panel}
+      </div>
+    );
+  }
 
   return (
-    <>
-      {/* Desktop Fixed Left Rail (~262px) */}
-      <aside aria-hidden={!isOpen} inert={!isOpen ? '' : undefined} style={{ '--sidebar-w': '328px', width: isOpen ? 'var(--sidebar-w)' : '0px', minWidth: 0, flex: isOpen ? '0 0 var(--sidebar-w)' : '0 0 0px', boxSizing: 'border-box', background: 'var(--bg-left-nav)', height: '100dvh', overflow: 'hidden', visibility: isOpen ? 'visible' : 'hidden', borderColor: isOpen ? 'var(--border-subtle)' : 'transparent', transition: 'width 220ms ease-out, flex-basis 220ms ease-out, border-color 220ms ease-out' }} className="hidden md:flex shrink-0 border-r z-20 sidebar-desktop-rail">
-        {content}
-      </aside>
-
-      {/* Mobile Drawer Slide-in (<1024px) */}
-      <div className={`md:hidden fixed inset-0 z-50 flex transition-opacity duration-200 ${isMobileOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none invisible'}`} role="dialog" aria-modal="true" aria-label="Navigation drawer" aria-hidden={!isMobileOpen} inert={!isMobileOpen ? '' : undefined}>
-          <div className="fixed inset-0 bg-black/35 transition-opacity duration-200" onClick={onMobileClose} aria-hidden="true" />
-          <aside className={`relative w-[min(86vw,320px)] max-w-[320px] h-full bg-[var(--bg-left-nav)] border-r border-[var(--border-subtle)] shadow-2xl z-10 transform transition-transform duration-[220ms] ease-out ${isMobileOpen ? 'translate-x-0' : '-translate-x-full'}`}>
-            {content}
-          </aside>
-      </div>
-    </>
+    <div className="hidden md:flex h-screen shrink-0">
+      {panel}
+    </div>
   );
 }
-

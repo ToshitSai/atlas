@@ -276,6 +276,8 @@ class ResearchStore:
         return [project for project in projects if not owner_id or project.get("ownerId") == owner_id]
 
     def project_owned_by(self, project_id: str, owner_id: str) -> bool:
+        if not project_id or not owner_id:
+            return False
         if self.repo is not None and self._db_healthy:
             try:
                 return self.repo.project_owned_by(project_id, owner_id)
@@ -649,23 +651,54 @@ class ResearchStore:
         sess = self.get_session(sid)
         return sess.get("messages", [])
 
-    def list_conversations(self, limit: int = 100, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Return durable chat summaries, deriving a useful title when needed."""
+    def get_conversation_messages_for_owner(self, conversation_id: str, owner_id: str) -> List[Dict[str, Any]]:
+        """Return messages for a conversation only if owned by `owner_id` (fail closed)."""
+        clean_owner = str(owner_id or "").strip()
+        clean_conv = str(conversation_id or "").strip()
+        if not clean_owner or not clean_conv:
+            return []
+        full_sid = f"{clean_owner}:{clean_conv}"
         if self.repo is not None and self._db_healthy:
             try:
-                db_user_id = self.repo.get_user_id_by_external(owner_id) if owner_id else None
+                if not self.repo.conversation_owned_by(full_sid, clean_owner):
+                    return []
+                messages = self.repo.get_messages(full_sid)
+                with self.lock:
+                    cached = self.data.setdefault("sessions", {}).setdefault(full_sid, {"messages": []})
+                    cached["messages"] = messages
+                return messages
+            except Exception as e:
+                print(f"[STORE DB WARNING] error_type={type(e).__name__}")
+                self._db_healthy = False
+        with self.lock:
+            sess = (self.data.get("sessions") or {}).get(full_sid)
+            return list(sess.get("messages", [])) if isinstance(sess, dict) else []
+
+    def list_conversations(self, limit: int = 100, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Return durable chat summaries scoped strictly to `owner_id` (fail closed)."""
+        clean_owner = str(owner_id or "").strip()
+        if not clean_owner:
+            return []
+        if self.repo is not None and self._db_healthy:
+            try:
+                db_user_id = self.repo.get_user_id_by_external(clean_owner)
+                if not db_user_id:
+                    return []
                 conversations = self.repo.list_conversations(user_id=db_user_id, limit=limit)
                 result = []
+                prefix = f"{clean_owner}:"
                 for conversation in conversations:
                     if not conversation.get("messageCount"):
                         continue
-                    messages = self.repo.get_messages(conversation["id"], limit=200)
+                    raw_id = str(conversation.get("id") or "")
+                    messages = self.repo.get_messages(raw_id, limit=200)
                     stored_title = str(conversation.get("title") or "").strip()
                     # Older conversations were initialized with this placeholder.
                     # It must not win over a later substantive user topic.
                     if stored_title.lower() in {"", "untitled research chat", "new research"}:
                         stored_title = self._conversation_title_from_messages(messages)
-                    result.append({**conversation, "title": stored_title})
+                    public_id = raw_id[len(prefix):] if raw_id.startswith(prefix) else raw_id
+                    result.append({**conversation, "id": public_id, "title": stored_title})
                 return result
             except Exception as e:
                 print(f"[STORE DB WARNING] error_type={type(e).__name__}")
@@ -673,15 +706,15 @@ class ResearchStore:
 
         with self.lock:
             summaries = []
-            prefix = f"{owner_id}:" if owner_id else ""
+            prefix = f"{clean_owner}:"
             for sid, session in self.data.get("sessions", {}).items():
-                if prefix and not sid.startswith(prefix):
+                if not sid.startswith(prefix):
                     continue
                 messages = session.get("messages", [])
                 if not messages:
                     continue
                 summaries.append({
-                    "id": sid[len(prefix):] if prefix and sid.startswith(prefix) else sid,
+                    "id": sid[len(prefix):],
                     "title": self._conversation_title_from_messages(messages),
                     "status": session.get("status"),
                     "createdAt": messages[0].get("timestamp"),
@@ -854,10 +887,8 @@ class ResearchStore:
         if self.repo is not None and self._db_healthy:
             try:
                 if self.repo.conversation_owned_by(full_sid, owner_id) or self.repo.conversation_owned_by(conversation_id, owner_id):
-                    with self.repo.db.connection() as conn:
-                        conn.execute("DELETE FROM messages WHERE conversation_id IN (%s, %s)", (full_sid, conversation_id))
-                        conn.execute("DELETE FROM conversations WHERE id IN (%s, %s)", (full_sid, conversation_id))
-                        conn.commit()
+                    self.repo._execute("DELETE FROM messages WHERE conversation_id IN (%s, %s)", (full_sid, conversation_id))
+                    self.repo._execute("DELETE FROM conversations WHERE id IN (%s, %s)", (full_sid, conversation_id))
                     deleted = True
             except Exception as e:
                 print(f"[STORE DB WARNING] delete_conversation error_type={type(e).__name__}")
@@ -892,39 +923,53 @@ class ResearchStore:
             "id": record["id"],
             "email": record["email"],
             "displayName": record.get("displayName") or record["email"].split("@")[0],
+            "authProvider": record.get("authProvider") or "password",
             "createdAt": record.get("createdAt"),
         }
 
     def _kv_load_users(self) -> Dict[str, Dict[str, Any]]:
-        if self.repo is not None and self._db_healthy:
-            try:
-                with self.repo.db.connection() as conn:
-                    cur = conn.execute("SELECT value FROM kv_store WHERE key = %s", ("atlas_auth_users",))
-                    row = cur.fetchone()
+        if self.repo is not None:
+            for attempt in range(2):
+                try:
+                    row = self.repo._query_one(
+                        "SELECT value FROM kv_store WHERE namespace = %s AND key = %s",
+                        ("auth", "atlas_auth_users"),
+                    )
                     if row:
                         val = row[0] if isinstance(row, (list, tuple)) else row.get("value")
                         data = json.loads(val) if isinstance(val, str) else val
                         if isinstance(data, dict):
                             return data
-            except Exception:
-                pass
+                    break
+                except Exception as e:
+                    print(f"[AUTH KV LOAD WARNING] attempt={attempt + 1} error_type={type(e).__name__}")
+                    if attempt == 0 and hasattr(self.repo, "close"):
+                        try:
+                            self.repo.close()
+                        except Exception:
+                            pass
         return dict(self.data.get("users") or {})
 
     def _kv_save_users(self, users: Dict[str, Dict[str, Any]]) -> None:
         self.data["users"] = users
         self.save()
-        if self.repo is not None and self._db_healthy:
-            try:
-                payload = json.dumps(users)
-                with self.repo.db.connection() as conn:
-                    conn.execute(
-                        "INSERT INTO kv_store (key, value) VALUES (%s, %s) "
-                        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-                        ("atlas_auth_users", payload),
+        if self.repo is not None:
+            payload = json.dumps(users)
+            for attempt in range(2):
+                try:
+                    self.repo._execute(
+                        "INSERT INTO kv_store (namespace, key, value) VALUES (%s, %s, %s::jsonb) "
+                        "ON CONFLICT (namespace, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+                        ("auth", "atlas_auth_users", payload),
                     )
-                    conn.commit()
-            except Exception:
-                pass
+                    break
+                except Exception as e:
+                    print(f"[AUTH KV SAVE WARNING] attempt={attempt + 1} error_type={type(e).__name__}")
+                    if attempt == 0 and hasattr(self.repo, "close"):
+                        try:
+                            self.repo.close()
+                        except Exception:
+                            pass
 
     def create_user_account(self, email: str, password: str, display_name: str = "") -> Dict[str, Any]:
         norm_email = str(email or "").strip().lower()
@@ -976,7 +1021,92 @@ class ResearchStore:
         with self.lock:
             users = self._kv_load_users()
             record = users.get(user_id)
-            return self._public_user(record) if record else None
+            if record:
+                return self._public_user(record)
+            if self.repo is not None:
+                try:
+                    row = self.repo._query_one(
+                        "SELECT external_id, email, name, created_at FROM users WHERE external_id = %s",
+                        (user_id,),
+                    )
+                    if row:
+                        ext_id = row[0] if isinstance(row, (list, tuple)) else row.get("external_id")
+                        email = row[1] if isinstance(row, (list, tuple)) else row.get("email")
+                        name = row[2] if isinstance(row, (list, tuple)) else row.get("name")
+                        created = row[3] if isinstance(row, (list, tuple)) else row.get("created_at")
+                        recovered = {
+                            "id": ext_id or user_id,
+                            "email": email or "",
+                            "displayName": name or (email.split("@")[0] if email else "Researcher"),
+                            "authProvider": "google" if not email else "oauth",
+                            "createdAt": created.isoformat() if hasattr(created, "isoformat") else created,
+                        }
+                        users[user_id] = recovered
+                        self._kv_save_users(users)
+                        return self._public_user(recovered)
+                except Exception as e:
+                    print(f"[AUTH USER FALLBACK WARNING] error_type={type(e).__name__}")
+            return None
+
+    def upsert_oauth_user(
+        self,
+        email: str,
+        display_name: str = "",
+        provider: str = "google",
+        provider_sub: str = "",
+    ) -> Dict[str, Any]:
+        """Create or load a verified OAuth user account (e.g., Google Sign-In) and persist it."""
+        norm_email = str(email or "").strip().lower()
+        if not norm_email or "@" not in norm_email or len(norm_email) > 254:
+            raise ValueError("A verified email address is required.")
+        clean_name = " ".join(str(display_name or "").split())[:80] or norm_email.split("@")[0]
+        with self.lock:
+            users = self._kv_load_users()
+            existing = None
+            for record in users.values():
+                if str(record.get("email") or "").lower() == norm_email:
+                    existing = record
+                    break
+            if existing:
+                if provider_sub and not existing.get("providerSub"):
+                    existing["providerSub"] = str(provider_sub)
+                if provider and not existing.get("authProvider"):
+                    existing["authProvider"] = provider
+                if not existing.get("displayName"):
+                    existing["displayName"] = clean_name
+                users[existing["id"]] = existing
+                self._kv_save_users(users)
+                if self.repo is not None and self._db_healthy:
+                    try:
+                        self.repo.get_or_create_user(
+                            existing["id"],
+                            name=existing.get("displayName") or clean_name,
+                            email=norm_email,
+                        )
+                    except Exception:
+                        pass
+                return self._public_user(existing)
+
+            import uuid as _uuid
+            import datetime as _dt
+            uid = f"usr-{_uuid.uuid4().hex[:16]}"
+            record = {
+                "id": uid,
+                "email": norm_email,
+                "displayName": clean_name,
+                "authProvider": provider,
+                "providerSub": str(provider_sub or ""),
+                "passwordHash": "",
+                "createdAt": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+            }
+            users[uid] = record
+            self._kv_save_users(users)
+            if self.repo is not None and self._db_healthy:
+                try:
+                    self.repo.get_or_create_user(uid, name=clean_name, email=norm_email)
+                except Exception:
+                    pass
+            return self._public_user(record)
 
     def update_user_display_name(self, user_id: str, new_name: str) -> Optional[Dict[str, Any]]:
         clean_name = " ".join(str(new_name or "").split())
@@ -992,6 +1122,14 @@ class ResearchStore:
             record["displayName"] = clean_name
             users[user_id] = record
             self._kv_save_users(users)
+            if self.repo is not None and self._db_healthy:
+                try:
+                    self.repo._execute(
+                        "UPDATE users SET name = %s WHERE external_id = %s",
+                        (clean_name, user_id),
+                    )
+                except Exception:
+                    pass
             return self._public_user(record)
 
 store = ResearchStore()

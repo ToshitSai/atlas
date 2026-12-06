@@ -92,6 +92,8 @@ class ResearchOpsMixin:
         return row[0] if row else None
 
     def project_owned_by(self, project_id: str, external_id: str) -> bool:
+        if not project_id or not external_id:
+            return False
         return self._query_one(
             """SELECT 1 FROM research_projects p LEFT JOIN users u ON u.id=p.user_id
                WHERE p.id=%s AND (p.user_id::text=%s OR u.external_id=%s OR u.id::text=%s)""",
@@ -99,6 +101,8 @@ class ResearchOpsMixin:
         ) is not None
 
     def conversation_owned_by(self, conversation_id: str, external_id: str) -> bool:
+        if not conversation_id or not external_id:
+            return False
         return self._query_one(
             """SELECT 1 FROM conversations c LEFT JOIN users u ON u.id=c.user_id
                WHERE c.id=%s AND (c.user_id::text=%s OR u.external_id=%s OR u.id::text=%s)""",
@@ -369,24 +373,31 @@ class ResearchOpsMixin:
     # ============================================================ conversations
     def ensure_conversation(self, conversation_id: str,
                             user_id: Optional[str] = None) -> None:
+        resolved_user_id = user_id
+        if not resolved_user_id and ":" in (conversation_id or ""):
+            owner_prefix = conversation_id.split(":", 1)[0]
+            if owner_prefix.startswith("usr-"):
+                resolved_user_id = self.get_user_id_by_external(owner_prefix)
+                if not resolved_user_id and hasattr(self, "get_or_create_user"):
+                    resolved_user_id = self.get_or_create_user(owner_prefix)
+        if not resolved_user_id:
+            resolved_user_id = getattr(self, "default_user_id", None) or DEFAULT_USER_ID
         self._execute(
             """INSERT INTO conversations (id, user_id)
                VALUES (%s, %s)
                ON CONFLICT (id) DO NOTHING""",
-            (conversation_id, user_id or getattr(self, "default_user_id", None)
-             or DEFAULT_USER_ID))
+            (conversation_id, resolved_user_id))
 
     def list_conversations(self, user_id: Optional[str] = None,
                            limit: int = 100) -> List[Dict[str, Any]]:
-        where, params = "", [limit]
-        if user_id:
-            where, params = "WHERE c.user_id=%s", [user_id, limit]
+        if not user_id:
+            return []
         rows = self._execute(
-            f"""SELECT c.id, c.title, c.status, c.created_at, c.updated_at,
-                       count(m.id) AS message_count
-                FROM conversations c LEFT JOIN messages m ON m.conversation_id = c.id
-                {where} GROUP BY c.id ORDER BY c.updated_at DESC LIMIT %s""",
-            tuple(params))
+            """SELECT c.id, c.title, c.status, c.created_at, c.updated_at,
+                      count(m.id) AS message_count
+               FROM conversations c LEFT JOIN messages m ON m.conversation_id = c.id
+               WHERE c.user_id=%s GROUP BY c.id ORDER BY c.updated_at DESC LIMIT %s""",
+            (user_id, limit))
         return [{"id": r[0], "title": r[1], "status": r[2],
                  "createdAt": self._iso(r[3]), "updatedAt": self._iso(r[4]),
                  "messageCount": int(r[5])} for r in rows]

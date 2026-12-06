@@ -24,6 +24,18 @@ export async function saveLocalConversation(chat) {
   const db = await openLocalHistory();
   return new Promise((resolve, reject) => { const req = db.transaction('chats', 'readwrite').objectStore('chats').put(chat); req.onsuccess = () => resolve(chat); req.onerror = () => reject(req.error); });
 }
+export async function clearLocalHistory() {
+  try {
+    const db = await openLocalHistory();
+    return await new Promise((resolve) => {
+      const req = db.transaction('chats', 'readwrite').objectStore('chats').clear();
+      req.onsuccess = () => resolve(true);
+      req.onerror = () => resolve(false);
+    });
+  } catch {
+    return false;
+  }
+}
 
 // Accounts/auth were removed. The server issues an anonymous HttpOnly session
 // cookie and namespaces data by it; requests only need to send cookies along
@@ -85,8 +97,8 @@ export async function updateSettings(settings) {
 export async function fetchConversationMessages(conversationId) {
   try {
     return await safeFetchJson(`${API_BASE}/conversations/${conversationId}/messages`);
-  } catch (err) {
-    try { return (await localHistoryAll()).find((chat) => chat.id === conversationId)?.messages || []; } catch { return []; }
+  } catch {
+    return [];
   }
 }
 
@@ -99,9 +111,9 @@ export async function checkAnswerConfidence(answer, sources = [], question = '')
 
 export async function fetchConversations() {
   try {
-    return await safeFetchJson(`${API_BASE}/conversations`);
-  } catch (err) {
-    try { return await localHistoryAll(); } catch { return []; }
+    return await safeFetchJson(`${API_BASE}/conversations`, { cache: 'no-store' });
+  } catch {
+    return [];
   }
 }
 
@@ -113,7 +125,7 @@ export async function deleteConversation(conversationId) {
 
 export async function fetchCurrentUser() {
   try {
-    return await safeFetchJson(`${API_BASE}/auth/me`);
+    return await safeFetchJson(`${API_BASE}/auth/me`, { cache: 'no-store' });
   } catch {
     return { authenticated: false, user: null };
   }
@@ -147,6 +159,18 @@ export async function updateDisplayName(displayName) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ displayName }),
   });
+}
+
+export async function fetchGoogleAuthConfig() {
+  try {
+    return await safeFetchJson(`${API_BASE}/auth/google/config`);
+  } catch {
+    return { enabled: false, tokenSignInEnabled: false, clientId: null };
+  }
+}
+
+export function getGoogleAuthStartUrl() {
+  return `${API_BASE}/auth/google/start`;
 }
 
 export async function fetchProjects() {
@@ -208,7 +232,9 @@ async function streamChat(body, { onActivity = () => {}, onToken = () => {}, sig
       const parsed = JSON.parse(detail);
       message = parsed.detail || parsed.error || parsed.message || message;
     } catch { /* keep status-only message for non-JSON responses */ }
-    throw new Error(message);
+    const err = new Error(message);
+    err.status = response.status;
+    throw err;
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
