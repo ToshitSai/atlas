@@ -151,9 +151,41 @@ export default function AtlasHomeScreen(props) {
   var onSubmitQuery = safeProps.onSubmitQuery;
   var onOpenMobileMenu = safeProps.onOpenMobileMenu;
 
-  var queryState = useState("");
+  var queryState = useState(function () {
+    try {
+      var rawDraft = sessionStorage.getItem("atlas_draft_prompt");
+      if (rawDraft) {
+        var parsed = JSON.parse(rawDraft);
+        if (parsed && typeof parsed.text === "string") return parsed.text;
+      }
+    } catch (e) {}
+    return "";
+  });
   var query = queryState[0];
   var setQuery = queryState[1];
+
+  useEffect(function () {
+    try {
+      if (String(query || "").trim()) {
+        sessionStorage.setItem("atlas_draft_prompt", JSON.stringify({
+          text: query,
+          mode: selectedMode,
+          model: selectedModel,
+        }));
+      } else {
+        sessionStorage.removeItem("atlas_draft_prompt");
+      }
+    } catch (e) {}
+  }, [query, selectedMode, selectedModel]);
+
+  useEffect(function () {
+    try {
+      if (sessionStorage.getItem("atlas_restore_focus") === "1") {
+        sessionStorage.removeItem("atlas_restore_focus");
+        if (textareaRef.current) textareaRef.current.focus();
+      }
+    } catch (e) {}
+  }, []);
 
   var inputHeightState = useState(24);
   var inputHeight = inputHeightState[0];
@@ -301,6 +333,9 @@ export default function AtlasHomeScreen(props) {
       return;
     }
     if (typeof onSubmitQuery === "function") {
+      if (currentUser) {
+        try { sessionStorage.removeItem("atlas_draft_prompt"); } catch (err) {}
+      }
       onSubmitQuery(trimmed, {
         deepResearch: selectedMode === "thinking",
         mode: selectedMode,

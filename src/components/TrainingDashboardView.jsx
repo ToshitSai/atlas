@@ -140,7 +140,7 @@ function detectClientDevice() {
   return { formFactor, os, gpuRenderer, cpuCores, memory, viewport };
 }
 
-export default function TrainingDashboardView() {
+export default function TrainingDashboardView({ currentUser = null }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selectedGen, setSelectedGen] = useState('gen4');
@@ -224,7 +224,10 @@ export default function TrainingDashboardView() {
                 Qwen Fine-Tuning & Model Dashboard
               </h1>
               <span className="px-2.5 py-0.5 text-[11px] rounded-full bg-[#0D0C0A] text-[#FFD800] border border-[#2A2824] font-mono font-semibold">
-                {selectedGen.toUpperCase()} · {fallback.baseModel}
+                Fine-Tuning {selectedGen.toUpperCase()} · {fallback.baseModel}
+              </span>
+              <span className="px-2.5 py-0.5 text-[11px] rounded-full bg-[var(--surface-alt)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-mono">
+                Chat Default: Atlas Research (Gen-4)
               </span>
             </div>
             <p className="text-sm text-[var(--text-secondary)] mt-1.5">
@@ -434,18 +437,20 @@ export default function TrainingDashboardView() {
           </div>
         </div>
 
-        {/* Local Serving Integration Card */}
-        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-5 shadow-xs space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xs font-mono font-semibold tracking-wider uppercase text-[var(--text-muted)]">Local Inference Server Status</h2>
-            <span className={`text-[11px] font-mono ${(localServer?.status === 'healthy' || localServer?.running) ? 'text-[#B8890A] font-semibold' : 'text-[var(--text-muted)]'}`}>
-              {(localServer?.status === 'healthy' || localServer?.running) ? 'Online (Port 8001)' : 'Standby / Offline'}
-            </span>
+        {/* Local Serving Integration Card (authenticated workspace only) */}
+        {currentUser && (
+          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-5 shadow-xs space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-mono font-semibold tracking-wider uppercase text-[var(--text-muted)]">Local Inference Server Status</h2>
+              <span className={`text-[11px] font-mono ${(localServer?.status === 'healthy' || localServer?.running) ? 'text-[#B8890A] font-semibold' : 'text-[var(--text-muted)]'}`}>
+                {(localServer?.status === 'healthy' || localServer?.running) ? 'Online (Port 8001)' : 'Standby / Offline'}
+              </span>
+            </div>
+            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+              Atlas routes local Qwen inference when a private GPU worker is active, and uses configured cloud providers otherwise.
+            </p>
           </div>
-          <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-            Atlas connects to local Qwen inference via <code className="bg-[var(--surface-alt)] border border-[var(--border-subtle)] px-1.5 py-0.5 rounded text-[var(--text-main)] font-mono">backend/llm.py</code> when a local GPU worker is active, and routes via configured cloud providers otherwise.
-          </p>
-        </div>
+        )}
       </div>
     </div>
   );

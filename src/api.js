@@ -112,8 +112,9 @@ export async function checkAnswerConfidence(answer, sources = [], question = '')
 export async function fetchConversations() {
   try {
     return await safeFetchJson(`${API_BASE}/conversations`, { cache: 'no-store' });
-  } catch {
-    return [];
+  } catch (err) {
+    if (err?.status === 401) return [];
+    throw err;
   }
 }
 
@@ -126,8 +127,14 @@ export async function deleteConversation(conversationId) {
 export async function fetchCurrentUser() {
   try {
     return await safeFetchJson(`${API_BASE}/auth/me`, { cache: 'no-store' });
-  } catch {
-    return { authenticated: false, user: null };
+  } catch (err) {
+    return {
+      authenticated: false,
+      user: null,
+      unavailable: true,
+      status: err?.status || 503,
+      error: err?.message || 'Account storage is temporarily unavailable.',
+    };
   }
 }
 
@@ -296,7 +303,8 @@ async function streamChat(body, { onActivity = () => {}, onToken = () => {}, sig
         sources: [],
         activity: [],
         activityTier: 'none',
-        taskCategory: 'GENERAL_KNOWLEDGE'
+        taskCategory: 'GENERAL_KNOWLEDGE',
+        incomplete: true,
       };
     } else {
       throw new Error('Stream ended without a final response.');

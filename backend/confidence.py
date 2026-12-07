@@ -62,7 +62,7 @@ def run_evidence_check(answer: str, sources: List[Dict[str, Any]] | None = None,
             from backend.web_search import search_web
             providers = [name for name, key in (("Tavily", "TAVILY_API_KEY"), ("Serper", "SERPER_API_KEY"), ("Brave", "BRAVE_API_KEY"), ("Scrape.do", "SCRAPE_DO_API_KEY")) if os.environ.get(key)]
             if os.environ.get("ATLAS_ENV", "").lower() in {"dev", "development", "test"}:
-                print(f"[CONFIDENCE INPUTS] claims={len(claims)} providers={providers} query={question!r}")
+                print(f"[CONFIDENCE INPUTS] claims={len(claims)} providers={providers}")
             sources = search_web(question, limit=6) or search_web(" ".join(question.split()[:6]), limit=6)
             sources = [{**s, "tier": s.get("tier") or "general web", "relevance_score": s.get("relevance_score", 0.8)} for s in sources]
             if os.environ.get("ATLAS_ENV", "").lower() in {"dev", "development", "test"}:

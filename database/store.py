@@ -262,18 +262,26 @@ class ResearchStore:
         return self.data.get("projects", {}).get(project_id)
 
     def list_projects(self, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        if not owner_id:
+            return []
         if self.repo is not None and self._db_healthy:
             try:
-                db_user_id = self.repo.get_user_id_by_external(owner_id) if owner_id else None
+                db_user_id = self.repo.get_user_id_by_external(owner_id)
+                if db_user_id is None:
+                    return []
                 projects = self.repo.list_projects(user_id=db_user_id)
                 with self.lock:
-                    self.data["projects"] = {p["id"]: p for p in projects}
+                    proj_map = self.data.setdefault("projects", {})
+                    for p in projects:
+                        proj_map[p["id"]] = p
                 return projects
             except Exception as e:
                 print(f"[STORE DB WARNING] error_type={type(e).__name__}")
                 self._db_healthy = False
+                if os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+                    raise RuntimeError("Project storage is unavailable.") from None
         projects = list(self.data.get("projects", {}).values())
-        return [project for project in projects if not owner_id or project.get("ownerId") == owner_id]
+        return [project for project in projects if project.get("ownerId") == owner_id]
 
     def project_owned_by(self, project_id: str, owner_id: str) -> bool:
         if not project_id or not owner_id:
@@ -927,6 +935,22 @@ class ResearchStore:
             "createdAt": record.get("createdAt"),
         }
 
+    @staticmethod
+    def _is_deployed_env() -> bool:
+        return bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
+
+    def _ensure_kv_table(self) -> None:
+        if self.repo is None:
+            return
+        self.repo._execute(
+            "CREATE TABLE IF NOT EXISTS kv_store ("
+            "namespace TEXT NOT NULL, "
+            "key TEXT NOT NULL, "
+            "value JSONB NOT NULL, "
+            "updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), "
+            "PRIMARY KEY (namespace, key))"
+        )
+
     def _kv_repo_query_one(self, sql: str, params: tuple = ()) -> Any:
         last_exc = None
         for attempt in range(3):
@@ -935,6 +959,12 @@ class ResearchStore:
             except Exception as e:
                 last_exc = e
                 print(f"[AUTH KV LOAD WARNING] attempt={attempt + 1} error_type={type(e).__name__}")
+                if "kv_store" in str(e).lower() and ("does not exist" in str(e).lower() or "undefinedtable" in type(e).__name__.lower()):
+                    try:
+                        self._ensure_kv_table()
+                        continue
+                    except Exception:
+                        pass
                 if hasattr(self.repo, "close"):
                     try:
                         self.repo.close()
@@ -953,6 +983,12 @@ class ResearchStore:
             except Exception as e:
                 last_exc = e
                 print(f"[AUTH KV SAVE WARNING] attempt={attempt + 1} error_type={type(e).__name__}")
+                if "kv_store" in str(e).lower() and ("does not exist" in str(e).lower() or "undefinedtable" in type(e).__name__.lower()):
+                    try:
+                        self._ensure_kv_table()
+                        continue
+                    except Exception:
+                        pass
                 if hasattr(self.repo, "close"):
                     try:
                         self.repo.close()
@@ -1064,6 +1100,8 @@ class ResearchStore:
         if not password or len(password) < 6:
             raise ValueError("Password must be at least 6 characters.")
         clean_name = " ".join(str(display_name or "").split())[:80] or norm_email.split("@")[0]
+        if self._is_deployed_env() and self.repo is None:
+            raise RuntimeError("Account storage is unavailable.")
         with self.lock:
             existing = self._kv_get_user_by_email(norm_email)
             if existing:
@@ -1078,18 +1116,33 @@ class ResearchStore:
                 "passwordHash": self._hash_password(password),
                 "createdAt": _dt.datetime.now(_dt.timezone.utc).isoformat(),
             }
-            self._kv_save_user_record(record)
             if self.repo is not None:
-                try:
-                    self.repo.get_or_create_user(uid, name=clean_name, email=norm_email)
-                except Exception:
-                    pass
+                last_owner_exc = None
+                for attempt in range(3):
+                    try:
+                        self.repo.get_or_create_user(uid, name=clean_name, email=norm_email)
+                        last_owner_exc = None
+                        break
+                    except Exception as e:
+                        last_owner_exc = e
+                        if hasattr(self.repo, "close"):
+                            try:
+                                self.repo.close()
+                            except Exception:
+                                pass
+                        if attempt < 2:
+                            time.sleep(0.15 * (attempt + 1))
+                if last_owner_exc is not None:
+                    raise RuntimeError("Account storage is temporarily unavailable. Please try again.") from last_owner_exc
+            self._kv_save_user_record(record)
             return self._public_user(record)
 
     def authenticate_user_account(self, email: str, password: str) -> Optional[Dict[str, Any]]:
         norm_email = str(email or "").strip().lower()
         if not norm_email or not password:
             return None
+        if self._is_deployed_env() and self.repo is None:
+            raise RuntimeError("Account storage is unavailable.")
         with self.lock:
             record = self._kv_get_user_by_email(norm_email)
             if record and self._verify_password(password, record.get("passwordHash", "")):
@@ -1099,6 +1152,8 @@ class ResearchStore:
     def get_user_account(self, user_id: str) -> Optional[Dict[str, Any]]:
         if not user_id or not str(user_id).startswith("usr-"):
             return None
+        if self._is_deployed_env() and self.repo is None:
+            raise RuntimeError("Account storage is unavailable.")
         with self.lock:
             record = self._kv_get_user_by_id(user_id)
             if record:

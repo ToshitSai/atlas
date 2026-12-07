@@ -287,7 +287,10 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
     try {
       const items = await fetchConversations();
       if (requestEpoch !== authEpochRef.current) return;
-      if (!Array.isArray(items)) return;
+      if (!Array.isArray(items)) {
+        setHistoryLoadState('unavailable');
+        return;
+      }
       setHistoryItems(mergeConversationHistory(items).map((item) => ({
         id: item.id || item.conversationId,
         conversationId: item.id || item.conversationId,
@@ -296,53 +299,34 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
         timestamp: item.updatedAt || item.createdAt || 'Recent',
         isDeep: Boolean(item.isDeep || item.mode === 'deep_research'),
       })));
-    } finally {
+      setHistoryLoadState('ready');
+    } catch {
       if (requestEpoch === authEpochRef.current) {
-        setHistoryLoadState('ready');
+        setHistoryLoadState('unavailable');
       }
     }
   };
 
   useEffect(() => {
     let cancelled = false;
-    let pendingTimerId = null;
     const requestEpoch = authEpochRef.current;
     if (initialUser) {
       setCurrentUser(initialUser);
       setAuthResolved(true);
       refreshConversations(initialUser);
-      try {
-        const pendingRaw = sessionStorage.getItem('atlas_pending_prompt');
-        if (pendingRaw) {
-          sessionStorage.removeItem('atlas_pending_prompt');
-          const pending = JSON.parse(pendingRaw);
-          if (pending?.queryText) {
-            pendingTimerId = setTimeout(() => {
-              if (!cancelled) handleSendQuestion(pending.queryText, undefined, pending.actualOptions || {}, true);
-            }, 50);
-          }
-        }
-      } catch { /* ignore */ }
     }
     fetchCurrentUser().then((res) => {
       if (cancelled || requestEpoch !== authEpochRef.current) return;
+      if (res?.unavailable) {
+        setAuthResolved(true);
+        setErrorFeedback(res.error || 'Account storage is temporarily unavailable. Please retry.');
+        return;
+      }
       const resolvedUser = res?.user || null;
       if (resolvedUser) {
         setCurrentUser(resolvedUser);
         setAuthResolved(true);
         refreshConversations(resolvedUser);
-        try {
-          const pendingRaw = sessionStorage.getItem('atlas_pending_prompt');
-          if (pendingRaw) {
-            sessionStorage.removeItem('atlas_pending_prompt');
-            const pending = JSON.parse(pendingRaw);
-            if (pending?.queryText) {
-              pendingTimerId = setTimeout(() => {
-                if (!cancelled) handleSendQuestion(pending.queryText, undefined, pending.actualOptions || {}, true);
-              }, 50);
-            }
-          }
-        } catch { /* ignore */ }
       } else if (!initialUser) {
         setCurrentUser(null);
         setAuthResolved(true);
@@ -353,7 +337,6 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
     });
     return () => {
       cancelled = true;
-      if (pendingTimerId) clearTimeout(pendingTimerId);
     };
   }, []);
 
@@ -530,7 +513,11 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
     if (!bypassAuthCheck && !currentUser) {
       pendingChatRequestRef.current = { queryText, rawOptions: onSuccess, actualOptions };
       try {
-        sessionStorage.setItem('atlas_pending_prompt', JSON.stringify({ queryText: rawQuery.trim(), actualOptions }));
+        sessionStorage.setItem('atlas_draft_prompt', JSON.stringify({
+          text: rawQuery.trim(),
+          mode: actualOptions?.mode || 'auto',
+          model: actualOptions?.model || selectedModel,
+        }));
       } catch { /* ignore */ }
       if (onNavigateAuth) {
         onNavigateAuth('signin');
@@ -727,7 +714,18 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
           attachments
         );
 
-        if (res) {
+        if (res?.incomplete) {
+          setSessionState('FAILED');
+          setErrorFeedback('Response stream was interrupted before completion. Please retry.');
+          setConversationTurns((prev) => prev.map((turn) => turn.id === turnId
+            ? {
+                ...turn,
+                answer: res.report || res.response || turn.answer || '',
+                isLoading: false,
+                error: 'Response stream was interrupted before completion.',
+              }
+            : turn));
+        } else if (res) {
           setSessionState('COMPLETE');
           const reportText = res.report || res.response || '';
           if (reportText) {
@@ -807,7 +805,6 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
             const replace = Boolean(meta?.replace);
             streamed = replace ? delta : streamed + delta;
             if (streamed && streamed.trim()) streamedAnyText = true;
-            console.debug('[Atlas raw stream chunk]', delta);
             setNormalAnswer(() => streamed);
             setConversationTurns((prev) => prev.map((turn) => turn.id === turnId ? { ...turn, answer: streamed } : turn));
           },
@@ -822,12 +819,25 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
           deepResearch: false,
         });
 
+        if (res?.incomplete) {
+          setSessionState('FAILED');
+          setErrorFeedback('Response stream was interrupted before completion. Please retry.');
+          setConversationTurns((prev) => prev.map((turn) => turn.id === turnId
+            ? {
+                ...turn,
+                answer: res.response || streamed || '',
+                isLoading: false,
+                error: 'Response stream was interrupted before completion.',
+              }
+            : turn));
+          return;
+        }
+
         setSessionState('COMPLETE');
         const finalAnswer = res.response || streamed || 'No response returned.';
         // GEN-3.3.12: Utility responses (time/date) explicitly send sources:[] — respect that.
         const isUtility = res.taskCategory === 'TIME_AND_DATE' || res.taskType === 'datetime';
         const finalSources = isUtility ? [] : (Array.isArray(res.sources) ? res.sources : []);
-        console.debug('[Atlas raw stream final]', finalAnswer);
         setNormalAnswer(finalAnswer);
         setNormalSources(finalSources);
         const finalConfidence = (!isUtility && finalSources.length > 0 && res.confidence) ? res.confidence : null;
@@ -898,9 +908,24 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
         }
       }
     } catch (err) {
+      if (err?.status === 503) {
+        setConversationTurns((prev) => prev.map((turn) => turn.id === turnId
+          ? { ...turn, isLoading: false, error: err.message || 'Service is temporarily unavailable. Please retry.' }
+          : turn));
+        setSessionState('FAILED');
+        setErrorFeedback(err.message || 'Service is temporarily unavailable. Please retry.');
+        return;
+      }
       if (err?.status === 401 || String(err?.message || '').toLowerCase().includes('please sign in')) {
         setCurrentUser(null);
         pendingChatRequestRef.current = { queryText, rawOptions: onSuccess, actualOptions };
+        try {
+          sessionStorage.setItem('atlas_draft_prompt', JSON.stringify({
+            text: rawQuery.trim(),
+            mode: actualOptions?.mode || 'auto',
+            model: actualOptions?.model || selectedModel,
+          }));
+        } catch { /* ignore */ }
         setConversationTurns((prev) => prev.filter((turn) => turn.id !== turnId));
         setSessionState('IDLE');
         setErrorFeedback(null);
@@ -1459,13 +1484,16 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
               <HistoryView
                 historyItems={historyItems}
                 activeConversationId={conversationId}
+                currentUser={currentUser}
+                historyLoadState={historyLoadState}
+                onRetryLoad={() => refreshConversations()}
                 onSelectHistoryItem={handleSelectConversation}
                 onDeleteHistoryItem={handleDeleteConversation}
               />
             )}
 
             {activeNav === 'training' && (
-              <TrainingDashboardView />
+              <TrainingDashboardView currentUser={currentUser} />
             )}
 
             {/* Anchored Bottom Command Composer (shown only when in active conversation view) */}
@@ -1594,8 +1622,14 @@ export default function App() {
           }
           window.location.assign(getGoogleAuthStartUrl());
         }}
-        onBack={() => navigateTo('/atlas')}
-        onSuccess={() => navigateTo('/atlas')}
+        onBack={() => {
+          try { sessionStorage.setItem('atlas_restore_focus', '1'); } catch {}
+          navigateTo('/atlas');
+        }}
+        onSuccess={() => {
+          try { sessionStorage.setItem('atlas_restore_focus', '1'); } catch {}
+          navigateTo('/atlas');
+        }}
       />
     );
   }

@@ -31,7 +31,7 @@ DEFAULT_USER_EXTERNAL_ID = "system"
 
 # Per-connection TCP connect timeout. Configurable so local fail-fast (1-2s)
 # and cloud/serverless deployments (5-10s) both work reliably.
-CONNECT_TIMEOUT = max(1, int(os.environ.get("DB_CONNECT_TIMEOUT", "5")))
+CONNECT_TIMEOUT = max(1, int(os.environ.get("DB_CONNECT_TIMEOUT", "10")))
 
 
 # ---------------------------------------------------------------------------

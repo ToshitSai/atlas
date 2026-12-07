@@ -2591,7 +2591,18 @@ async def rag_file_status(file_id: str, request: Request):
 
 @app.get("/api/projects")
 def list_projects(request: Request):
-    return store.list_projects(owner_id=request.state.anon_id)
+    sid = getattr(request.state, "anon_id", "") or ""
+    if not sid:
+        return []
+    if sid.startswith("usr-"):
+        user = _require_authenticated_user(request)
+        owner = user["id"]
+    else:
+        return []
+    try:
+        return store.list_projects(owner_id=owner)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
 
 @app.post("/api/research")
 async def start_research(

@@ -6,6 +6,9 @@ import React, { useMemo, useState } from 'react';
 export default function HistoryView({
   historyItems = [],
   activeConversationId = null,
+  currentUser = null,
+  historyLoadState = 'idle',
+  onRetryLoad,
   onSelectHistoryItem,
   onDeleteHistoryItem,
 }) {
@@ -51,7 +54,37 @@ export default function HistoryView({
         </div>
       )}
 
-      {filtered.length === 0 ? (
+      {!currentUser ? (
+        <div className="bg-[var(--surface)] border border-[var(--border-subtle)] rounded-xl p-8 text-center space-y-2 font-sans">
+          <p className="text-xs text-[var(--text-secondary)] font-sans">
+            Sign in to view saved chats.
+          </p>
+          <p className="text-xs text-[var(--text-muted)] font-sans">
+            Your conversation history is private to your account.
+          </p>
+        </div>
+      ) : historyLoadState === 'loading' ? (
+        <div className="bg-[var(--surface)] border border-[var(--border-subtle)] rounded-xl p-8 text-center space-y-2 font-sans">
+          <p className="text-xs text-[var(--text-secondary)] font-sans">
+            Loading saved chats…
+          </p>
+        </div>
+      ) : historyLoadState === 'unavailable' ? (
+        <div className="bg-[var(--surface)] border border-[var(--border-subtle)] rounded-xl p-8 text-center space-y-3 font-sans">
+          <p className="text-xs text-[var(--text-secondary)] font-sans">
+            Conversation history is temporarily unavailable.
+          </p>
+          {onRetryLoad && (
+            <button
+              type="button"
+              onClick={onRetryLoad}
+              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-alt)] text-[var(--text-main)] hover:bg-[var(--surface-hover)] cursor-pointer"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      ) : filtered.length === 0 ? (
         <div className="bg-[var(--surface)] border border-[var(--border-subtle)] rounded-xl p-8 text-center space-y-2 font-sans">
           <p className="text-xs text-[var(--text-secondary)] font-sans">
             {historyItems.length === 0 ? 'No conversation history recorded yet.' : 'No matching conversations found.'}
