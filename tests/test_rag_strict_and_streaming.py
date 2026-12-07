@@ -143,3 +143,46 @@ def test_explicit_knowledge_base_opt_in_vs_default_auto(monkeypatch):
     res_auto = rag_svc.retrieve_context("cedar units", owner_session=fake_owner, rag_mode="auto")
     assert res_auto["active"] is False
     assert res_auto["chunks"] == []
+
+
+def test_semantic_retrieval_paraphrased_query_separate_from_fallback(monkeypatch):
+    """Verify real semantic vector retrieval works on a paraphrased query separately from keyword fallback."""
+    monkeypatch.setattr("backend.llm.any_provider_configured", lambda: False)
+
+    def compat_embeddings(texts, *args, **kwargs):
+        # Return deterministic 4-dim unit vectors: Cedar/hardware/evaluation -> [1, 0, 0, 0], Birch/solar -> [0, 1, 0, 0]
+        vecs = []
+        for t in texts:
+            tl = (t or "").lower()
+            if any(w in tl for w in ("cedar", "evaluation", "hardware", "prototypes", "units")):
+                vecs.append([1.0, 0.0, 0.0, 0.0])
+            elif any(w in tl for w in ("birch", "solar", "panels")):
+                vecs.append([0.0, 1.0, 0.0, 0.0])
+            else:
+                vecs.append([0.0, 0.0, 1.0, 0.0])
+        return vecs
+
+    monkeypatch.setattr("backend.rag_service.registry.generate_embeddings", compat_embeddings)
+
+    owner = "usr-semantic-paraphrase-test"
+    txt_bytes = (
+        b"Project Cedar has 37 test units.\n\n"
+        b"---\n\n"
+        b"Project Birch uses 12 solar panels.\n"
+    )
+    doc = rag_svc.ingest_document("multi_project.txt", txt_bytes, owner_session=owner, workflow="chat_attachment")
+    assert doc["status"] == "ready"
+
+    # Paraphrased query sharing no lexical keywords with "37 test units" except semantic topic
+    res = rag_svc.retrieve_context(
+        "What is the total count of evaluation hardware prototypes?",
+        active_attachments=[{"id": doc["id"], "document_id": doc["id"], "filename": "multi_project.txt"}],
+        owner_session=owner,
+    )
+    assert res["active"] is True
+    assert res["diagnostics"]["retrievalMode"] == "hybrid_semantic"
+    assert res["diagnostics"]["degradedReason"] is None
+    assert res["diagnostics"]["embeddingProfile"]
+    assert isinstance(res["diagnostics"]["embeddingDimensions"], int) and res["diagnostics"]["embeddingDimensions"] > 0
+    assert any("37" in c.get("content", "") for c in res["chunks"])
+

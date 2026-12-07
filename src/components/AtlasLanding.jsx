@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import ProgressiveMarkdown from './ProgressiveMarkdown';
 import AtlasLogo from './AtlasLogo';
 import { uploadRagDocument } from '../api';
+import { MAX_UPLOAD_FILE_BYTES, formatOversizedFileError, formatUploadError } from '../utils/uploadLimits';
 import ImageLightbox from './ImageLightbox';
 import AttachmentArea from './AttachmentArea';
 import ActivityTimeline from './ActivityTimeline';
@@ -244,7 +245,6 @@ export default function AtlasLanding({
       // Pre-validation: Check for unsupported videos or legacy binary formats
       const isVideo = ['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv', 'm4v', 'flv'].includes(ext);
       const isLegacyOffice = ['doc', 'xls', 'ppt'].includes(ext);
-      const MAX_CLIENT_BYTES = 4.5 * 1024 * 1024; // 4.5 MB Vercel Serverless payload ceiling
 
       if (isVideo) {
         setAttachments((prev) => [...prev, {
@@ -283,8 +283,7 @@ export default function AtlasLanding({
         continue;
       }
 
-      if (file.size > MAX_CLIENT_BYTES) {
-        const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+      if (file.size > MAX_UPLOAD_FILE_BYTES) {
         setAttachments((prev) => [...prev, {
           tempId,
           rawFile: file,
@@ -297,7 +296,7 @@ export default function AtlasLanding({
           status: 'FAILED',
           stage: 'uploading',
           category: 'oversized_file',
-          error: `File size (${sizeMb} MB) exceeds maximum upload limit of 4.5 MB.`,
+          error: formatOversizedFileError(file.size),
         }]);
         continue;
       }
@@ -348,7 +347,7 @@ export default function AtlasLanding({
       } catch (err) {
         clearTimeout(tExtract); clearTimeout(tIndex); clearTimeout(tStore);
         const stage = err.stage || 'uploading';
-        const errorMsg = err.detail || err.message || 'Upload failed';
+        const errorMsg = formatUploadError(err, 'Upload failed');
         setAttachments((prev) => prev.map((a) => {
           if (a.tempId === tempId) {
             return {
@@ -407,7 +406,7 @@ export default function AtlasLanding({
     } catch (err) {
       clearTimeout(tExtract); clearTimeout(tIndex); clearTimeout(tStore);
       const stage = err.stage || 'uploading';
-      const errorMsg = err.detail || err.message || 'Retry failed';
+      const errorMsg = formatUploadError(err, 'Retry failed');
       setAttachments((prev) => prev.map((a) => {
         if (a.tempId === tempId) {
           return {

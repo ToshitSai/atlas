@@ -49,6 +49,14 @@ async function safeFetchJson(url, options = {}) {
     try {
       data = JSON.parse(rawText);
     } catch (e) {
+      if (res.status === 413) {
+        const err = new Error('File exceeds the 4 MB upload limit (HTTP 413).');
+        err.status = 413;
+        err.category = 'oversized_file';
+        err.stage = 'uploading';
+        err.detail = 'File exceeds the 4 MB upload limit (HTTP 413).';
+        throw err;
+      }
       console.error(`[API NON-JSON RESPONSE] Status: ${res.status}, Raw text:`, rawText.slice(0, 200));
       throw new Error(`Server returned non-JSON response (Status ${res.status}): ${rawText.slice(0, 120)}`);
     }

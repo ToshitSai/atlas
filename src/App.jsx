@@ -589,12 +589,9 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
     setStageEvents([]);
 
     // Do not discard a real user request while the startup health probe is
-    // The chat request is the authoritative connectivity check; failures are
-    // surfaced by the request error handler below.
-
-    if (actualSuccess) {
-      try { actualSuccess(); } catch (e) { console.warn('onSuccess callback error:', e); }
-    }
+    // still running. The chat request is the authoritative connectivity check;
+    // failures are surfaced by the request error handler below, and `actualSuccess`
+    // is invoked only after the response succeeds so drafts & attachments survive errors.
 
     setConversationTurns((prev) => [...prev, {
       id: turnId, question: cleanQuery, answer: '', sources: [], confidence: null,
@@ -1166,7 +1163,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
             onOpenMobileMenu={() => setIsMobileNavOpen(true)}
             onLogIn={() => onNavigateAuth ? onNavigateAuth('signin') : setAuthModalOpen(true)}
             onSignUp={() => onNavigateAuth ? onNavigateAuth('signup') : setAuthModalOpen(true)}
-            onSubmitQuery={(q, opts) => handleSendQuestion(q, undefined, opts)}
+            onSubmitQuery={(q, onSuccessOrOpts, maybeOpts) => handleSendQuestion(q, onSuccessOrOpts, maybeOpts)}
           />
         </div>
         <SettingsModal

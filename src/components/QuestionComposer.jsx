@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { uploadRagDocument } from '../api';
+import { MAX_UPLOAD_FILE_BYTES, formatOversizedFileError, formatUploadError } from '../utils/uploadLimits';
 
 /**
  * Question Composer:
@@ -29,12 +30,14 @@ export default function QuestionComposer({
   const [isListening, setIsListening] = useState(false);
   const [speechError, setSpeechError] = useState(null);
   const [attachments, setAttachments] = useState([]);
+  const [attachmentNotice, setAttachmentNotice] = useState('');
   const [isDragging, setIsDragging] = useState(false);
 
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
   const recognitionRef = useRef(null);
   const baseTextRef = useRef('');
+  const pendingSendRef = useRef(null);
 
   // Clean up SpeechRecognition on unmount
   useEffect(() => {
@@ -181,7 +184,7 @@ export default function QuestionComposer({
       // Pre-validation: Check for unsupported videos or legacy binary formats
       const isVideo = ['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv', 'm4v', 'flv'].includes(ext);
       const isLegacyOffice = ['doc', 'xls', 'ppt'].includes(ext);
-      const MAX_CLIENT_BYTES = 4.5 * 1024 * 1024; // 4.5 MB Vercel Serverless payload ceiling
+      setAttachmentNotice('');
 
       if (isVideo) {
         setAttachments((prev) => [...prev, {
@@ -218,8 +221,7 @@ export default function QuestionComposer({
         continue;
       }
 
-      if (file.size > MAX_CLIENT_BYTES) {
-        const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+      if (file.size > MAX_UPLOAD_FILE_BYTES) {
         setAttachments((prev) => [...prev, {
           tempId,
           rawFile: file,
@@ -231,7 +233,7 @@ export default function QuestionComposer({
           status: 'FAILED',
           stage: 'uploading',
           category: 'oversized_file',
-          error: `File size (${sizeMb} MB) exceeds maximum upload limit of 4.5 MB.`,
+          error: formatOversizedFileError(file.size),
         }]);
         continue;
       }
@@ -285,7 +287,7 @@ export default function QuestionComposer({
       } catch (err) {
         clearTimeout(tExtract); clearTimeout(tIndex); clearTimeout(tStore);
         const stage = err.stage || 'uploading';
-        const errorMsg = err.detail || err.message || 'Upload failed';
+        const errorMsg = formatUploadError(err, 'Upload failed');
         setAttachments((prev) => prev.map((a) => {
           if (a.tempId === tempId) {
             return {
@@ -310,6 +312,7 @@ export default function QuestionComposer({
     if (['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv'].includes(ext)) return;
     if (['doc', 'xls', 'ppt'].includes(ext)) return;
 
+    setAttachmentNotice('');
     setAttachments((prev) => prev.map((a) => a.tempId === tempId ? { ...a, status: 'UPLOADING', stage: 'uploading', error: null } : a));
 
     const tExtract = setTimeout(() => {
@@ -344,7 +347,7 @@ export default function QuestionComposer({
     } catch (err) {
       clearTimeout(tExtract); clearTimeout(tIndex); clearTimeout(tStore);
       const stage = err.stage || 'uploading';
-      const errorMsg = err.detail || err.message || 'Retry failed';
+      const errorMsg = formatUploadError(err, 'Retry failed');
       setAttachments((prev) => prev.map((a) => {
         if (a.tempId === tempId) {
           return {
@@ -376,15 +379,38 @@ export default function QuestionComposer({
   };
 
   const removeAttachment = (tempId) => {
-    setAttachments((prev) => prev.filter((a) => a.tempId !== tempId));
+    setAttachments((prev) => {
+      const next = prev.filter((a) => a.tempId !== tempId);
+      const hasFailed = next.some((a) => a.status === 'FAILED');
+      const hasInFlight = next.some((a) => ['UPLOADING', 'EXTRACTING', 'INDEXING', 'STORING'].includes(a.status));
+      if (!hasFailed && !hasInFlight) {
+        setAttachmentNotice('');
+      }
+      return next;
+    });
   };
 
-  const handleSubmit = (e) => {
-    if (e) e.preventDefault();
-    const trimmed = text.trim();
-    const readyAttachments = attachments.filter((a) => a.status === 'READY');
-    if ((!trimmed && readyAttachments.length === 0) || isPending) return;
+  const submitWithReadyAttachments = useCallback((promptText) => {
+    if (isPending) return;
+    const trimmed = String(promptText ?? text).trim();
+    const hasInFlight = attachments.some((a) => ['UPLOADING', 'EXTRACTING', 'INDEXING', 'STORING'].includes(a.status));
+    const hasFailed = attachments.some((a) => a.status === 'FAILED');
 
+    if (hasFailed) {
+      setAttachmentNotice('Please retry or remove the failed attachment before sending.');
+      return;
+    }
+
+    if (hasInFlight) {
+      pendingSendRef.current = trimmed || '__ATT_ONLY__';
+      setAttachmentNotice('Waiting for attachment to finish processing…');
+      return;
+    }
+
+    const readyAttachments = attachments.filter((a) => a.status === 'READY' && (a.id || a.document_id));
+    if (!trimmed && readyAttachments.length === 0) return;
+
+    setAttachmentNotice('');
     if (isListening) {
       stopListening();
     }
@@ -407,12 +433,34 @@ export default function QuestionComposer({
       () => {
         setText('');
         setAttachments([]);
+        setAttachmentNotice('');
         if (textareaRef.current) {
           textareaRef.current.style.height = 'auto';
         }
       },
       { attachments: cleanAttachments }
     );
+  }, [attachments, isListening, isPending, onSubmit, stopListening, text]);
+
+  useEffect(() => {
+    if (!pendingSendRef.current) return;
+    const hasInFlight = attachments.some((a) => ['UPLOADING', 'EXTRACTING', 'INDEXING', 'STORING'].includes(a.status));
+    if (hasInFlight) return;
+    const hasFailed = attachments.some((a) => a.status === 'FAILED');
+    if (hasFailed) {
+      pendingSendRef.current = null;
+      setAttachmentNotice('Please retry or remove the failed attachment before sending.');
+      return;
+    }
+    const queued = pendingSendRef.current;
+    pendingSendRef.current = null;
+    setAttachmentNotice('');
+    submitWithReadyAttachments(queued === '__ATT_ONLY__' ? '' : queued);
+  }, [attachments, submitWithReadyAttachments]);
+
+  const handleSubmit = (e) => {
+    if (e) e.preventDefault();
+    submitWithReadyAttachments(text);
   };
 
   const handleKeyDown = (e) => {
@@ -471,6 +519,12 @@ export default function QuestionComposer({
         style={{ display: 'none' }}
         onChange={handleFileSelect}
       />
+
+      {attachmentNotice && (
+        <div className="text-xs font-sans text-amber-400 px-3 pb-0.5 flex items-center justify-between gap-2" role="status">
+          <span>{attachmentNotice}</span>
+        </div>
+      )}
 
       {/* Attachment Chips Bar (renders when files are attached) */}
       {attachments.length > 0 && (
@@ -616,7 +670,7 @@ export default function QuestionComposer({
           <button
             type={isPending ? 'button' : 'submit'}
             onClick={isPending ? onStop : undefined}
-            disabled={!isPending && !text.trim() && attachments.filter((a) => a.status === 'READY').length === 0}
+            disabled={!isPending && !text.trim() && attachments.length === 0}
             aria-label={isPending ? 'Stop response' : 'Send question'}
             title={isPending ? 'Stop response' : 'Send question (Enter)'}
             className="w-9.5 h-9.5 rounded-full bg-[var(--text-main)] hover:scale-105 text-[var(--bg-main)] flex items-center justify-center transition-all duration-200 shrink-0 cursor-pointer disabled:opacity-60"

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
 import { uploadRagDocument } from "../api";
+import { MAX_UPLOAD_FILE_BYTES, formatOversizedFileError, formatUploadError } from "../utils/uploadLimits";
 import AttachmentArea from "./AttachmentArea";
 import ImageLightbox from "./ImageLightbox";
 
@@ -224,7 +225,7 @@ export default function AtlasHomeScreen(props) {
           });
           return;
         }
-        if (file.size > 50 * 1024 * 1024) {
+        if (file.size > MAX_UPLOAD_FILE_BYTES) {
           setAttachments(function (prev) {
             return prev.concat([{
               tempId: tempId,
@@ -237,7 +238,7 @@ export default function AtlasHomeScreen(props) {
               status: "FAILED",
               stage: "uploading",
               category: "oversized_file",
-              error: "File exceeds the 50 MB size limit.",
+              error: formatOversizedFileError(file.size),
             }]);
           });
           return;
@@ -282,7 +283,7 @@ export default function AtlasHomeScreen(props) {
                 status: "FAILED",
                 stage: (err && err.stage) || "uploading",
                 category: (err && err.category) || "upload_error",
-                error: (err && (err.detail || err.message)) || "Upload failed",
+                error: formatUploadError(err, "Upload failed"),
               });
             });
           });
@@ -497,16 +498,22 @@ export default function AtlasHomeScreen(props) {
       };
     });
     if (typeof onSubmitQuery === "function") {
-      if (currentUser) {
-        try { sessionStorage.removeItem("atlas_draft_prompt"); } catch (err) {}
-        setAttachments([]);
-      }
-      onSubmitQuery(finalPrompt, {
-        deepResearch: selectedMode === "thinking",
-        mode: selectedMode,
-        model: selectedModel,
-        attachments: cleanAttachments,
-      });
+      onSubmitQuery(
+        finalPrompt,
+        function () {
+          if (currentUser) {
+            try { sessionStorage.removeItem("atlas_draft_prompt"); } catch (err) {}
+            setAttachments([]);
+            setAttachmentNotice("");
+          }
+        },
+        {
+          deepResearch: selectedMode === "thinking",
+          mode: selectedMode,
+          model: selectedModel,
+          attachments: cleanAttachments,
+        }
+      );
     } else if (typeof onLogIn === "function") {
       onLogIn();
     }
