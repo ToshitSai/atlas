@@ -1,5 +1,8 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
+import { uploadRagDocument } from "../api";
+import AttachmentArea from "./AttachmentArea";
+import ImageLightbox from "./ImageLightbox";
 
 var TOKENS = {
   sans: '"Inter","Segoe UI",-apple-system,system-ui,sans-serif',
@@ -163,6 +166,80 @@ export default function AtlasHomeScreen(props) {
   });
   var query = queryState[0];
   var setQuery = queryState[1];
+  var textareaRef = useRef(null);
+  var fileInputRef = useRef(null);
+  var attachmentsState = useState([]);
+  var attachments = attachmentsState[0];
+  var setAttachments = attachmentsState[1];
+  var previewImageState = useState(null);
+  var previewImage = previewImageState[0];
+  var setPreviewImage = previewImageState[1];
+
+  async function processFiles(files) {
+    var fileList = Array.from(files || []);
+    for (var i = 0; i < fileList.length; i++) {
+      (async function (file) {
+        var tempId = "att-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
+        var isImg = file.type && file.type.startsWith("image/");
+        var previewUrl = isImg ? URL.createObjectURL(file) : null;
+        setAttachments(function (prev) {
+          return prev.concat([{
+            tempId: tempId,
+            rawFile: file,
+            filename: file.name,
+            size: file.size,
+            doc_type: isImg ? "image" : (file.name.split(".").pop() || "").toLowerCase(),
+            is_image: Boolean(isImg),
+            previewUrl: previewUrl,
+            status: "UPLOADING",
+            stage: "uploading",
+            error: null,
+          }]);
+        });
+        try {
+          var res = await uploadRagDocument(file, "chat_attachment");
+          setAttachments(function (prev) {
+            return prev.map(function (a) {
+              if (a.tempId !== tempId) return a;
+              return Object.assign({}, a, {
+                id: res.id,
+                status: "READY",
+                stage: "ready",
+                chunks: res.chunks,
+                is_image: res.is_image,
+                ocr_text: res.ocr_text,
+                visual_description: res.visual_description,
+                image_type: res.image_type,
+              });
+            });
+          });
+        } catch (err) {
+          setAttachments(function (prev) {
+            return prev.map(function (a) {
+              if (a.tempId !== tempId) return a;
+              return Object.assign({}, a, {
+                status: "FAILED",
+                stage: (err && err.stage) || "uploading",
+                category: (err && err.category) || "upload_error",
+                error: (err && (err.detail || err.message)) || "Upload failed",
+              });
+            });
+          });
+        }
+      })(fileList[i]);
+    }
+  }
+
+  function removeAttachment(tempId) {
+    setAttachments(function (prev) { return prev.filter(function (a) { return a.tempId !== tempId; }); });
+  }
+
+  function retryAttachment(tempId) {
+    var att = attachments.find(function (a) { return a.tempId === tempId; });
+    if (!att || !att.rawFile) return;
+    removeAttachment(tempId);
+    processFiles([att.rawFile]);
+  }
 
   useEffect(function () {
     try {
@@ -324,7 +401,8 @@ export default function AtlasHomeScreen(props) {
       e.preventDefault();
     }
     var trimmed = String(query || "").trim();
-    if (!trimmed) {
+    var readyAttachments = attachments.filter(function (a) { return a.status === "READY"; });
+    if (!trimmed && readyAttachments.length === 0) {
       if (!currentUser && typeof onLogIn === "function") {
         onLogIn();
       } else if (textareaRef.current) {
@@ -332,14 +410,27 @@ export default function AtlasHomeScreen(props) {
       }
       return;
     }
+    var finalPrompt = trimmed || ("Analyze attached " + readyAttachments.map(function (a) { return a.filename; }).join(", "));
+    var cleanAttachments = readyAttachments.map(function (a) {
+      return {
+        document_id: a.id || a.document_id,
+        id: a.id || a.document_id,
+        filename: a.filename || a.name || "document",
+        doc_type: a.doc_type,
+        is_image: Boolean(a.is_image),
+        workflow: a.workflow || "chat_attachment",
+      };
+    });
     if (typeof onSubmitQuery === "function") {
       if (currentUser) {
         try { sessionStorage.removeItem("atlas_draft_prompt"); } catch (err) {}
+        setAttachments([]);
       }
-      onSubmitQuery(trimmed, {
+      onSubmitQuery(finalPrompt, {
         deepResearch: selectedMode === "thinking",
         mode: selectedMode,
         model: selectedModel,
+        attachments: cleanAttachments,
       });
     } else if (typeof onLogIn === "function") {
       onLogIn();
@@ -618,8 +709,7 @@ export default function AtlasHomeScreen(props) {
               whileHover={{ y: -1 }}
               whileTap={{ scale: 0.97 }}
               onClick={function () {
-                if (!currentUser && typeof onLogIn === "function") onLogIn();
-                else if (textareaRef.current) textareaRef.current.focus();
+                if (typeof onLogIn === "function") onLogIn();
               }}
               style={{
                 backgroundColor: TOKENS.ink,
@@ -740,6 +830,29 @@ export default function AtlasHomeScreen(props) {
             position: "relative",
           }}
         >
+          <input
+            type="file"
+            ref={fileInputRef}
+            multiple
+            accept=".pdf,.docx,.txt,.md,.json,.csv,.tsv,.xlsx,.pptx,.png,.jpg,.jpeg,.webp,.gif,.py,.js,.ts,.html,.xml"
+            style={{ display: "none" }}
+            onChange={function (e) {
+              if (e.target.files && e.target.files.length > 0) {
+                processFiles(e.target.files);
+              }
+              e.target.value = "";
+            }}
+          />
+          {attachments.length > 0 && (
+            <div style={{ marginBottom: 10 }}>
+              <AttachmentArea
+                attachments={attachments}
+                onRemove={removeAttachment}
+                onRetry={retryAttachment}
+                onImageClick={setPreviewImage}
+              />
+            </div>
+          )}
           <form
             onSubmit={handleSend}
             onMouseEnter={function (e) {
@@ -768,8 +881,11 @@ export default function AtlasHomeScreen(props) {
               whileTap={{ scale: 0.92 }}
               transition={{ type: "spring", stiffness: 360, damping: 20 }}
               onClick={function () {
-                if (!currentUser && typeof onLogIn === "function") onLogIn();
-                else if (textareaRef.current) textareaRef.current.focus();
+                if (fileInputRef.current) {
+                  fileInputRef.current.click();
+                } else if (!currentUser && typeof onLogIn === "function") {
+                  onLogIn();
+                }
               }}
               style={{
                 width: 28,
@@ -834,6 +950,7 @@ export default function AtlasHomeScreen(props) {
                 </div>
               )}
               <textarea
+                ref={textareaRef}
                 rows={1}
                 aria-label="Ask Atlas"
                 value={query}
@@ -980,6 +1097,7 @@ export default function AtlasHomeScreen(props) {
           </form>
         </motion.div>
       </main>
+      <ImageLightbox image={previewImage} onClose={function () { setPreviewImage(null); }} />
     </div>
   );
 }
