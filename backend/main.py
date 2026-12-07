@@ -2001,7 +2001,10 @@ def _require_authenticated_user(request: Request, detail: str = "Authentication 
     sid = getattr(request.state, "anon_id", "") or ""
     if not sid.startswith("usr-"):
         raise HTTPException(status_code=401, detail=detail)
-    user = store.get_user_account(sid)
+    try:
+        user = store.get_user_account(sid)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     if not user:
         raise HTTPException(status_code=401, detail=detail)
     return user
@@ -2046,7 +2049,10 @@ def auth_me(request: Request, response: Response):
     """Return the currently signed-in user profile, or authenticated=False for anonymous sessions."""
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     response.headers["Pragma"] = "no-cache"
-    user = store.get_user_account(getattr(request.state, "anon_id", ""))
+    try:
+        user = store.get_user_account(getattr(request.state, "anon_id", ""))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     return {"authenticated": bool(user), "user": user}
 
 
@@ -2060,6 +2066,8 @@ def auth_signup(payload: dict, request: Request, response: Response):
         user = store.create_user_account(email=email, password=password, display_name=name)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     _issue_session_cookies(response, request, user["id"])
     return {"authenticated": True, "user": user}
 
@@ -2069,7 +2077,10 @@ def auth_login(payload: dict, request: Request, response: Response):
     """Authenticate an existing user and bind the signed session cookie to their account."""
     email = (payload or {}).get("email") or ""
     password = (payload or {}).get("password") or ""
-    user = store.authenticate_user_account(email=email, password=password)
+    try:
+        user = store.authenticate_user_account(email=email, password=password)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     if not user:
         raise HTTPException(status_code=401, detail="Invalid email or password.")
     _issue_session_cookies(response, request, user["id"])
