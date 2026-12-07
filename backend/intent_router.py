@@ -2298,7 +2298,7 @@ def _handle_intent_message_impl(
         is_control = intent in ("RESEARCH_CONTROL", "CONFIRM_PENDING_ACTION")
         explicit_search = intent == "WEB_SEARCH" or any(s in msg_clean for s in ["search the web", "search online", "latest news on"])
 
-        if not (is_greeting or is_pure_math or is_control or explicit_search):
+        if (attachments and len(attachments) > 0) or not (is_greeting or is_pure_math or is_control or explicit_search):
             # Check for multimodal image attachments
             image_candidates = []
             if attachments:
