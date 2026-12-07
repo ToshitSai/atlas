@@ -17,6 +17,7 @@ from collections import Counter
 import json
 import math
 import os
+import re
 from pathlib import Path
 import sqlite3
 import struct
@@ -1118,6 +1119,33 @@ class PostgresRAGStorage:
         document_id: str,
         owner_session: str
     ) -> List[Dict[str, Any]]:
+        try:
+            rows = self.repo._execute(
+                """SELECT c.id, c.document_id, c.chunk_index, c.page, c.section,
+                          d.title, c.content
+                   FROM document_chunks c
+                   JOIN documents d ON d.id = c.document_id
+                   JOIN document_metadata m ON m.document_id = d.id
+                   WHERE c.document_id = %s AND m.owner_session = %s
+                   ORDER BY c.chunk_index ASC""",
+                (document_id, owner_session),
+            )
+            if rows:
+                return [
+                    {
+                        "chunk_id": str(r[0]),
+                        "document_id": str(r[1]),
+                        "chunk_index": r[2],
+                        "page": r[3],
+                        "section": r[4],
+                        "source": r[5],
+                        "content": r[6],
+                        "text": r[6],
+                    }
+                    for r in rows
+                ]
+        except Exception as exc:
+            print(f"[POSTGRES CHUNKS WARNING] {exc}")
         return self._fallback_sqlite.get_document_chunks(document_id, owner_session)
 
     def hybrid_search(
@@ -1167,6 +1195,50 @@ class PostgresRAGStorage:
                     ]
             except Exception as exc:
                 print(f"[PGVECTOR SEARCH WARNING] {exc}")
+
+        # Postgres lexical search across serverless instances (works even without embeddings)
+        try:
+            doc_filter = ""
+            lex_params: List[Any] = [owner_session]
+            if document_ids:
+                doc_filter = " AND c.document_id = ANY(%s)"
+                lex_params.append(document_ids)
+            rows = self.repo._execute(
+                f"""SELECT c.id, c.document_id, c.chunk_index, c.page, c.section,
+                           d.title, c.content
+                    FROM document_chunks c
+                    JOIN documents d ON d.id = c.document_id
+                    JOIN document_metadata m ON m.document_id = d.id
+                    WHERE m.owner_session = %s{doc_filter}
+                    ORDER BY c.chunk_index ASC
+                    LIMIT 200""",
+                tuple(lex_params),
+            )
+            if rows:
+                q_tokens = set(re.findall(r"[a-z0-9]{2,}", (query_text or "").lower()))
+                scored = []
+                for r in rows:
+                    content = str(r[6] or "")
+                    c_tokens = re.findall(r"[a-z0-9]{2,}", content.lower())
+                    overlap = sum(1 for t in q_tokens if t in c_tokens)
+                    bm25 = (overlap / max(1, len(q_tokens))) if q_tokens else 0.5
+                    scored.append({
+                        "chunk_id": str(r[0]),
+                        "document_id": str(r[1]),
+                        "chunk_index": r[2],
+                        "page": r[3],
+                        "section": r[4],
+                        "source": r[5],
+                        "content": content,
+                        "text": content,
+                        "score": float(bm25),
+                        "bm25_score": float(bm25),
+                        "dense_score": 0.0,
+                    })
+                scored.sort(key=lambda item: (-item["score"], item.get("chunk_index", 0)))
+                return scored[:limit]
+        except Exception as exc:
+            print(f"[POSTGRES LEXICAL SEARCH WARNING] {exc}")
 
         # Fallback to SQLite hybrid search (Dense + BM25 + RRF)
         return self._fallback_sqlite.hybrid_search(
