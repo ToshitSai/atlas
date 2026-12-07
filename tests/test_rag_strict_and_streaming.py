@@ -79,6 +79,21 @@ def test_streaming_pdf_cedar_txt_birch_strict_id_and_degraded_diagnostics(monkey
     assert final_pdf["retrievalDiagnostics"]["retrievalMode"] == "degraded_lexical"
     assert final_pdf["retrievalDiagnostics"]["degradedReason"] == "EmbeddingProviderUnavailableError"
 
+    # 2b. Post-reload follow-up in the same conversationId with empty conversationHistory and no new attachments
+    r_reload_followup = client_a.post(
+        "/api/chat/stream",
+        json={
+            "message": "Summarize the test units count again.",
+            "conversationId": "conv-cedar-1",
+            "conversationHistory": [],
+            "attachments": [],
+        },
+    )
+    assert r_reload_followup.status_code == 200
+    final_reload = _parse_final_sse(r_reload_followup.text)
+    assert "37" in final_reload["response"]
+    assert any("project_cedar.pdf" in s.get("title", "") for s in final_reload["sources"])
+
     # 3. Upload second synthetic TXT ("Project Birch uses 12 solar panels.")
     r_txt = client_a.post(
         "/api/files",

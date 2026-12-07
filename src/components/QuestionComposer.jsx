@@ -379,15 +379,7 @@ export default function QuestionComposer({
   };
 
   const removeAttachment = (tempId) => {
-    setAttachments((prev) => {
-      const next = prev.filter((a) => a.tempId !== tempId);
-      const hasFailed = next.some((a) => a.status === 'FAILED');
-      const hasInFlight = next.some((a) => ['UPLOADING', 'EXTRACTING', 'INDEXING', 'STORING'].includes(a.status));
-      if (!hasFailed && !hasInFlight) {
-        setAttachmentNotice('');
-      }
-      return next;
-    });
+    setAttachments((prev) => prev.filter((a) => a.tempId !== tempId));
   };
 
   const submitWithReadyAttachments = useCallback((promptText) => {
@@ -443,10 +435,17 @@ export default function QuestionComposer({
   }, [attachments, isListening, isPending, onSubmit, stopListening, text]);
 
   useEffect(() => {
-    if (!pendingSendRef.current) return;
     const hasInFlight = attachments.some((a) => ['UPLOADING', 'EXTRACTING', 'INDEXING', 'STORING'].includes(a.status));
-    if (hasInFlight) return;
     const hasFailed = attachments.some((a) => a.status === 'FAILED');
+
+    if (!pendingSendRef.current) {
+      if (!hasInFlight && !hasFailed) {
+        setAttachmentNotice('');
+      }
+      return;
+    }
+
+    if (hasInFlight) return;
     if (hasFailed) {
       pendingSendRef.current = null;
       setAttachmentNotice('Please retry or remove the failed attachment before sending.');

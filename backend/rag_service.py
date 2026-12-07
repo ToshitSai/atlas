@@ -466,6 +466,26 @@ class RAGService:
                 previous_context_reused = True
                 active_ids_logged = list(validated_p2)
 
+        # Priority 2b: Persisted conversation-scoped attachments (survives page reload & serverless hops)
+        if target_doc_ids is None and session_id:
+            try:
+                from database.store import store as conv_store
+                sess = conv_store.get_session(session_id) or {}
+                sess_atts = sess.get("last_active_attachments") or []
+                if isinstance(sess_atts, list) and sess_atts:
+                    validated_sess = [
+                        str(did) for did in dict.fromkeys(sess_atts)
+                        if str(did) in user_doc_by_id
+                    ]
+                    if validated_sess:
+                        target_doc_ids = validated_sess
+                        priority_tier = 2
+                        retrieval_method = "conversation_session_attachment"
+                        previous_context_reused = True
+                        active_ids_logged = list(validated_sess)
+            except Exception as sess_err:
+                print(f"[RAG SESSION LOOKUP WARNING] {sess_err}")
+
         # Opt-in retrieval only: do not scan persistent knowledge base unless
         # explicitly requested via rag_mode="knowledge_base" and allowed by config.
         if target_doc_ids is None:

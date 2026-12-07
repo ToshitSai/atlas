@@ -3517,7 +3517,8 @@ def _handle_intent_message_impl(
                             "compare", "comparison", "contrasting", "contrast", "difference", "differences",
                             "summarize", "summary", "overview", "describe", "description", "explain", "explanation",
                             "tell", "give", "show", "list", "outline", "info", "information", "data",
-                            "confirm", "verify", "check", "number", "value", "exact", "mentioned", "listed"
+                            "confirm", "verify", "check", "number", "value", "exact", "mentioned", "listed",
+                            "again", "count", "total", "repeat", "restate", "recap", "please", "briefly"
                         }
                         # Document filenames / project identifiers that name the context container rather than the attribute queried
                         container_names = set()
