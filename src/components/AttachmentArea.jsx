@@ -93,7 +93,7 @@ export default function AttachmentArea({
               {/* Status indicators */}
               <div className="flex items-center gap-1.5 text-[11px]">
                 {att.status === 'UPLOADING' && (
-                  <span className="text-[var(--accent-orange)] flex items-center gap-1">
+                  <span className="text-[var(--text-secondary)] flex items-center gap-1">
                     <span className="inline-block h-2 w-2 rounded-full border-2 border-current border-t-transparent animate-spin" />
                     Uploading…
                   </span>

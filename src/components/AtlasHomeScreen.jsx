@@ -843,16 +843,6 @@ export default function AtlasHomeScreen(props) {
               e.target.value = "";
             }}
           />
-          {attachments.length > 0 && (
-            <div style={{ marginBottom: 10 }}>
-              <AttachmentArea
-                attachments={attachments}
-                onRemove={removeAttachment}
-                onRetry={retryAttachment}
-                onImageClick={setPreviewImage}
-              />
-            </div>
-          )}
           <form
             onSubmit={handleSend}
             onMouseEnter={function (e) {
@@ -863,16 +853,35 @@ export default function AtlasHomeScreen(props) {
             }}
             style={{
               display: "flex",
-              alignItems: isMultiline ? "flex-end" : "center",
+              flexDirection: "column",
+              gap: attachments.length > 0 ? 6 : 0,
               backgroundColor: TOKENS.card,
               border: "1px solid " + TOKENS.line,
-              borderRadius: isMultiline ? 24 : 999,
-              padding: isMultiline ? "12px 10px 12px 14px" : "8px 8px 8px 14px",
+              borderRadius: (isMultiline || attachments.length > 0) ? 24 : 999,
+              padding: (isMultiline || attachments.length > 0) ? "12px 10px 10px 14px" : "8px 8px 8px 14px",
               boxShadow: "0 10px 34px rgba(20,18,10,0.07)",
               transition: "border-color 180ms ease, border-radius 180ms ease",
               boxSizing: "border-box",
             }}
           >
+            {attachments.length > 0 && (
+              <div style={{ width: "100%", paddingRight: 4 }}>
+                <AttachmentArea
+                  compact
+                  attachments={attachments}
+                  onRemove={removeAttachment}
+                  onRetry={retryAttachment}
+                  onImageClick={setPreviewImage}
+                />
+              </div>
+            )}
+            <div
+              style={{
+                display: "flex",
+                alignItems: isMultiline ? "flex-end" : "center",
+                width: "100%",
+              }}
+            >
             {/* a) "+" button */}
             <motion.button
               type="button"
@@ -1094,6 +1103,7 @@ export default function AtlasHomeScreen(props) {
             >
               <IconArrowUp size={15} color={TOKENS.yellow} />
             </motion.button>
+            </div>
           </form>
         </motion.div>
       </main>
