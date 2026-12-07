@@ -249,8 +249,14 @@ def chat_completions(req: CompletionRequest):
         gen_kwargs["streamer"] = streamer
 
         def generate_worker():
-            with torch.inference_mode():
-                model.generate(**inputs, **gen_kwargs)
+            try:
+                with torch.inference_mode():
+                    model.generate(**inputs, **gen_kwargs)
+            finally:
+                try:
+                    streamer.end()
+                except Exception:
+                    pass
 
         thread = threading.Thread(target=generate_worker)
         thread.start()

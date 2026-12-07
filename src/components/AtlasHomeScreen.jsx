@@ -159,9 +159,40 @@ export default function AtlasHomeScreen(props) {
   var inputHeight = inputHeightState[0];
   var setInputHeight = inputHeightState[1];
 
-  var modeState = useState("thinking");
+  var modeState = useState(function () {
+    try {
+      var saved = localStorage.getItem("atlas-mode");
+      if (saved === "auto" || saved === "thinking" || saved === "fast") return saved;
+    } catch (e) {}
+    return "auto";
+  });
   var selectedMode = modeState[0];
-  var setSelectedMode = modeState[1];
+  var setSelectedMode = function (nextMode) {
+    modeState[1](nextMode);
+    try { localStorage.setItem("atlas-mode", nextMode); } catch (e) {}
+  };
+
+  useEffect(function () {
+    function handleOutsideClick(e) {
+      if (e.target && typeof e.target.closest === "function" && e.target.closest("[data-atlas-dropdown]")) {
+        return;
+      }
+      setModeMenuOpen(false);
+      setModelMenuOpen(false);
+    }
+    function handleEscape(e) {
+      if (e.key === "Escape") {
+        setModeMenuOpen(false);
+        setModelMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("keydown", handleEscape);
+    return function () {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, []);
 
   var modeMenuState = useState(false);
   var modeMenuOpen = modeMenuState[0];
@@ -262,8 +293,10 @@ export default function AtlasHomeScreen(props) {
     }
     var trimmed = String(query || "").trim();
     if (!trimmed) {
-      if (typeof onLogIn === "function") {
+      if (!currentUser && typeof onLogIn === "function") {
         onLogIn();
+      } else if (textareaRef.current) {
+        textareaRef.current.focus();
       }
       return;
     }
@@ -404,13 +437,14 @@ export default function AtlasHomeScreen(props) {
               </svg>
             </button>
           )}
-          <motion.button
-            type="button"
-            whileHover={{ y: -1, backgroundColor: "rgba(0,0,0,0.035)" }}
-            onClick={function () {
-              setModelMenuOpen(!modelMenuOpen);
-              setModeMenuOpen(false);
-            }}
+          <div data-atlas-dropdown="true" style={{ position: "relative" }}>
+            <motion.button
+              type="button"
+              whileHover={{ y: -1, backgroundColor: "rgba(0,0,0,0.035)" }}
+              onClick={function () {
+                setModelMenuOpen(!modelMenuOpen);
+                setModeMenuOpen(false);
+              }}
             style={{
               border: "none",
               background: "transparent",
@@ -539,6 +573,7 @@ export default function AtlasHomeScreen(props) {
               })}
             </div>
           )}
+          </div>
         </div>
 
         {!currentUser && (
@@ -548,7 +583,8 @@ export default function AtlasHomeScreen(props) {
               whileHover={{ y: -1 }}
               whileTap={{ scale: 0.97 }}
               onClick={function () {
-                if (typeof onLogIn === "function") onLogIn();
+                if (!currentUser && typeof onLogIn === "function") onLogIn();
+                else if (textareaRef.current) textareaRef.current.focus();
               }}
               style={{
                 backgroundColor: TOKENS.ink,
@@ -697,7 +733,8 @@ export default function AtlasHomeScreen(props) {
               whileTap={{ scale: 0.92 }}
               transition={{ type: "spring", stiffness: 360, damping: 20 }}
               onClick={function () {
-                if (typeof onLogIn === "function") onLogIn();
+                if (!currentUser && typeof onLogIn === "function") onLogIn();
+                else if (textareaRef.current) textareaRef.current.focus();
               }}
               style={{
                 width: 28,
@@ -792,7 +829,7 @@ export default function AtlasHomeScreen(props) {
             </div>
 
             {/* c) Mode Selector pill (Auto / Thinking / Fast) */}
-            <div style={{ position: "relative", flexShrink: 0, marginBottom: isMultiline ? 2 : 0 }}>
+            <div data-atlas-dropdown="true" style={{ position: "relative", flexShrink: 0, marginBottom: isMultiline ? 2 : 0 }}>
               <button
                 type="button"
                 aria-haspopup="listbox"

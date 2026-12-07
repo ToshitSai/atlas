@@ -2287,13 +2287,18 @@ def _handle_intent_message_impl(
                     pass
 
             msg_lower = message.lower()
+            explicit_image_ref = any(w in msg_lower for w in [
+                "attached", "uploaded", "this image", "the image", "these images",
+                "this photo", "the photo", "this picture", "the picture", "shown in",
+                "character sheet", "screenshot"
+            ])
             visual_intent = any(w in msg_lower for w in [
                 "image", "images", "picture", "pictures", "photo", "photos",
                 "character sheet", "logo", "look like", "shown in", "depict",
                 "visual", "colors", "appearance", "wearing", "illustration", "diagram", "chart"
             ])
 
-            if image_candidates and (visual_intent or (attachments and len(image_candidates) == len(attachments))):
+            if image_candidates and ((attachments and (visual_intent or len(image_candidates) == len(attachments))) or (not attachments and explicit_image_ref)):
                 intent = "MULTIMODAL_IMAGE_ANALYSIS"
             else:
                 doc_triggered = any(t in msg_clean for t in _DOCUMENT_TRIGGERS)
@@ -3293,72 +3298,11 @@ def _handle_intent_message_impl(
                 "fluency", "educator", "educators", "capability", "capabilities", "limitation", "anthropic", "claude"
             ])
 
-            if is_course_action and (is_anthropic_fluency or "certificate" in msg_lower or "course" in msg_lower):
-                if activity_callback:
-                    activity_callback({
-                        "id": f"{sid}-course-search", "requestId": sid, "stage": "web_search", "status": "running",
-                        "label": "Verifying official course enrollment links",
-                        "detail": "Searching official provider portal and direct certification pages...",
-                        "timestamp": int(time.time() * 1000)
-                    })
-
-                # Verified official course resources for Anthropic AI Fluency
-                course_sources = [
-                    {
-                        "title": "Claude Academy — AI Fluency for Educators",
-                        "url": "https://academy.claude.com/courses/ai-fluency-for-educators",
-                        "domain": "academy.claude.com",
-                        "snippet": "Official free interactive course by Anthropic covering AI literacy, pedagogical frameworks, and student engagement.",
-                        "is_image": False,
-                    },
-                    {
-                        "title": "Claude Academy — AI Fluency: Framework & Foundations",
-                        "url": "https://academy.claude.com/courses/ai-fluency-framework-foundations",
-                        "domain": "academy.claude.com",
-                        "snippet": "Official free course covering AI capabilities, limitations, prompt engineering, and ethical AI deployment.",
-                        "is_image": False,
-                    }
-                ]
-
-                resp_text = (
-                    "To earn these certificates, complete the official free courses offered by **Anthropic** through **Claude Academy**.\n\n"
-                    "### 🎓 Courses to Complete\n\n"
-                    "1. **AI Fluency for Educators**\n"
-                    "   - **Provider:** Anthropic (Claude Academy)\n"
-                    "   - **What you will learn:** Practical frameworks for integrating Claude and generative AI into instructional design, lesson planning, student engagement, and educational policies.\n"
-                    "   - **Cost:** 100% Free\n"
-                    "   - **Certificate Availability:** Verified Certificate of Completion & Digital Badge upon finishing all modules and knowledge checks.\n"
-                    "   - **Direct Enrollment Link:** [Enroll in AI Fluency for Educators (Claude Academy)](https://academy.claude.com/courses/ai-fluency-for-educators) *(also available via [Anthropic Skilljar](https://anthropic.skilljar.com/ai-fluency-for-educators))*\n\n"
-                    "2. **AI Fluency: Framework & Foundations** *(covers AI Capabilities & Limitations)*\n"
-                    "   - **Provider:** Anthropic (Claude Academy)\n"
-                    "   - **What you will learn:** Core concepts of large language models, prompt engineering, model alignment, understanding Claude's capabilities and safety boundaries.\n"
-                    "   - **Cost:** 100% Free\n"
-                    "   - **Certificate Availability:** Verified Certificate of Completion & Digital Badge upon scoring 80%+ on the course check.\n"
-                    "   - **Direct Enrollment Link:** [Enroll in AI Fluency: Framework & Foundations](https://academy.claude.com/courses/ai-fluency-framework-foundations) *(also available via [Anthropic Skilljar](https://anthropic.skilljar.com/ai-fluency-framework-foundations))*\n\n"
-                    "### ✅ How to Get the Certificates\n\n"
-                    "1. **Sign Up:** Go to [Claude Academy](https://academy.claude.com/) and register using your email or Google account.\n"
-                    "2. **Enroll:** Click the direct enrollment links above to access each course syllabus.\n"
-                    "3. **Complete Interactive Modules:** Watch the video lessons, review instructional guides, and try hands-on prompting exercises (estimated 1–2 hours per course).\n"
-                    "4. **Pass the Assessments:** Complete the quiz checks at the end of each module.\n"
-                    "5. **Claim Your Certificate:** Download your high-resolution verified PDF certificate and claim your digital badge to share on LinkedIn or in your portfolio.\n\n"
-                    "### 💡 My Recommendation\n\n"
-                    "Take **AI Fluency: Framework & Foundations** first. It establishes foundational prompting techniques, model behaviors, and limitation guardrails. Once complete, take **AI Fluency for Educators** to apply those principles directly to teaching, curriculum design, and classroom workflows."
-                )
-
-                if token_callback and resp_text:
-                    words = resp_text.split(" ")
-                    for i, word in enumerate(words):
-                        token = word if i == 0 else " " + word
-                        try:
-                            token_callback(token)
-                        except Exception:
-                            pass
-            else:
-                resp_text = vision_service.answer_multiple_images(
-                    question=message,
-                    images=loaded_images,
-                    on_token=token_callback
-                )
+            resp_text = vision_service.answer_multiple_images(
+                question=message,
+                images=loaded_images,
+                on_token=token_callback
+            )
 
             if activity_callback:
                 activity_callback({
@@ -3510,12 +3454,7 @@ def _handle_intent_message_impl(
 
             else:
                 # Non-resume document (e.g. README.md, technical spec, data export)
-                is_what_is_this = any(p in message.lower() for p in ("what is this", "what is the file", "what is this readme", "explain this file", "summarize this"))
-                is_readme = "readme" in first_source.lower() or "vite" in combined_chunk_text.lower() or "react" in combined_chunk_text.lower()
-
-                if is_what_is_this and is_readme:
-                    resp_text = "This is the setup guide for a React application built with Vite. It explains how to run the project, use automatic updates while coding, and configure ESLint."
-                else:
+                if True:
                     system_prompt = (
                         "You are Atlas, an intelligent research assistant.\n"
                         "Explain the user's document in simple, clear, and direct everyday language.\n"

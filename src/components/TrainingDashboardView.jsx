@@ -65,6 +65,27 @@ const GEN_FALLBACKS = {
     trainSamples: 315,
     evalSamples: 35,
   },
+  gen4: {
+    baseModel: 'Qwen3-1.7B',
+    initialLoss: '2.643',
+    finalLoss: '0.825',
+    lossNote: '-68.8% Drop (255 steps)',
+    basePerplexity: '14.65',
+    ftPerplexity: '3.20',
+    pplNote: '81.1% Benchmark Score',
+    peakVram: '3.23',
+    reservedVram: '4.24',
+    headroom: '3.69',
+    steps: 255,
+    trainingTime: '958.1',
+    tokenAcc: '67.9% → 81.1% Benchmark',
+    valLoss: '2.6427 → 0.8254',
+    adapter: 'training_artifacts/qwen3-17b-gen4-qlora',
+    repoNote: 'Gen-4 Research Intelligence',
+    totalSamples: 375,
+    trainSamples: 338,
+    evalSamples: 37,
+  },
 };
 
 function detectClientDevice() {
@@ -122,7 +143,7 @@ function detectClientDevice() {
 export default function TrainingDashboardView() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [selectedGen, setSelectedGen] = useState('gen3');
+  const [selectedGen, setSelectedGen] = useState('gen4');
   const [clientDevice, setClientDevice] = useState(() => detectClientDevice());
 
   const loadStatus = async () => {
@@ -147,14 +168,14 @@ export default function TrainingDashboardView() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const fallback = GEN_FALLBACKS[selectedGen] || GEN_FALLBACKS.gen3;
+  const fallback = GEN_FALLBACKS[selectedGen] || GEN_FALLBACKS.gen4;
   const genNode = data?.generations?.[selectedGen];
-  const activeSummary = genNode?.summary || (selectedGen === 'gen3' ? data?.training_summary : null);
+  const activeSummary = genNode?.summary || (selectedGen === 'gen4' ? data?.training_summary : null);
   const telemetry = activeSummary?.telemetry || {};
   const gpu = data?.gpu_info || {};
   const gpuDetected = Boolean(gpu?.detected && gpu?.cuda_available);
-  const manifest = genNode?.manifest || (selectedGen === 'gen3' ? data?.manifest : null);
-  const evalReport = genNode?.eval_report || (selectedGen === 'gen3' ? data?.eval_report : null);
+  const manifest = genNode?.manifest || (selectedGen === 'gen4' ? data?.manifest : null);
+  const evalReport = genNode?.eval_report || (selectedGen === 'gen4' ? data?.eval_report : null);
   const localServer = data?.local_inference_server;
 
   const peakVram = telemetry.peak_vram_allocated_gib != null
@@ -202,7 +223,7 @@ export default function TrainingDashboardView() {
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--text-main)]">
                 Qwen Fine-Tuning & Model Dashboard
               </h1>
-              <span className="px-2.5 py-0.5 text-[11px] rounded-full bg-[var(--text-main)] text-[#FFD800] font-mono font-semibold">
+              <span className="px-2.5 py-0.5 text-[11px] rounded-full bg-[#0D0C0A] text-[#FFD800] border border-[#2A2824] font-mono font-semibold">
                 {selectedGen.toUpperCase()} · {fallback.baseModel}
               </span>
             </div>
@@ -212,27 +233,21 @@ export default function TrainingDashboardView() {
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <div className="inline-flex rounded-xl bg-[var(--surface-alt)] p-1 border border-[var(--border-subtle)] text-xs gap-1">
-              <button
-                type="button"
-                onClick={() => setSelectedGen('gen1')}
-                className={`px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${selectedGen === 'gen1' ? 'bg-[var(--text-main)] text-[#FFD800] font-semibold' : 'text-[var(--text-secondary)] hover:text-[var(--text-main)]'}`}
-              >
-                Gen 1 (0.6B)
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedGen('gen2')}
-                className={`px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${selectedGen === 'gen2' ? 'bg-[var(--text-main)] text-[#FFD800] font-semibold' : 'text-[var(--text-secondary)] hover:text-[var(--text-main)]'}`}
-              >
-                Gen 2 (1.7B)
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedGen('gen3')}
-                className={`px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${selectedGen === 'gen3' ? 'bg-[var(--text-main)] text-[#FFD800] font-semibold' : 'text-[var(--text-secondary)] hover:text-[var(--text-main)]'}`}
-              >
-                Gen 3 (1.7B)
-              </button>
+              {[
+                { id: 'gen1', label: 'Gen 1 (0.6B)' },
+                { id: 'gen2', label: 'Gen 2 (1.7B)' },
+                { id: 'gen3', label: 'Gen 3 (1.7B)' },
+                { id: 'gen4', label: 'Gen 4 (1.7B)' },
+              ].map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => setSelectedGen(g.id)}
+                  className={`px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${selectedGen === g.id ? 'bg-[#0D0C0A] text-[#FFD800] font-semibold' : 'text-[var(--text-secondary)] hover:text-[var(--text-main)]'}`}
+                >
+                  {g.label}
+                </button>
+              ))}
             </div>
             <button
               type="button"
@@ -423,8 +438,8 @@ export default function TrainingDashboardView() {
         <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-5 shadow-xs space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-xs font-mono font-semibold tracking-wider uppercase text-[var(--text-muted)]">Local Inference Server Status</h2>
-            <span className={`text-[11px] font-mono ${localServer?.status === 'healthy' ? 'text-[#B8890A] font-semibold' : 'text-[var(--text-muted)]'}`}>
-              {localServer?.status === 'healthy' ? 'Online (Port 8001)' : 'Standby / Offline'}
+            <span className={`text-[11px] font-mono ${(localServer?.status === 'healthy' || localServer?.running) ? 'text-[#B8890A] font-semibold' : 'text-[var(--text-muted)]'}`}>
+              {(localServer?.status === 'healthy' || localServer?.running) ? 'Online (Port 8001)' : 'Standby / Offline'}
             </span>
           </div>
           <p className="text-xs text-[var(--text-secondary)] leading-relaxed">

@@ -75,7 +75,8 @@ def validate_response(
     from backend.code_validator import repair_markdown_code_blocks
     from backend.project_identity import sanitize_llm_identity_hallucinations
 
-    text = normalize_question(answer)
+    raw_answer = "" if answer is None else str(answer).replace("\r\n", "\n").strip()
+    text = raw_answer
     if not text:
         raise ValueError("Model returned an empty answer")
     trap_reply = guard_adversarial_request(question)
@@ -93,7 +94,7 @@ def validate_response(
     # A response equal to a previous turn is almost always the old-buffer
     # regression; reject it rather than silently displaying stale content.
     # Exclude short fallbacks, greetings, and system messages to avoid false positives.
-    if text in previous and normalize_question(question) not in previous:
+    if len(text) > 40 and text in previous and normalize_question(question) not in previous:
         if not text.startswith(("I'm Atlas", "Hello", "Here are", "I couldn't", "A sensible first step", "Understood")):
             raise ValueError("Model returned a stale previous response")
     return {

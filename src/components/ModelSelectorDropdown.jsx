@@ -3,7 +3,7 @@ import React, { useState, useEffect, useRef } from 'react';
 const MODEL_OPTIONS = [
   {
     id: 'Atlas Research (Gen-4 Local)',
-    modelKey: 'qwen3-1.7b-gen4-qlora',
+    modelKey: 'qwen3-1.7b-gen4',
     name: 'Atlas Research (Gen-4)',
     provider: 'Local model',
     desc: 'Specialized scientific planning and experiment analysis.',
@@ -108,7 +108,7 @@ export default function ModelSelectorDropdown({
 
           <div className="space-y-1">
             {MODEL_OPTIONS.map((opt) => {
-              const isSelected = opt.id === selectedModel;
+              const isSelected = opt.id === selectedModel || opt.name === selectedModel;
               return (
                 <button
                   key={opt.id}

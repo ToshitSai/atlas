@@ -138,15 +138,19 @@ export default function AtlasLanding({
     try { return localStorage.getItem('atlas-deep-research') === '1'; } catch { return false; }
   });
   const [mode, setMode] = useState(() => {
-    try { return localStorage.getItem('atlas-deep-research') === '1' ? 'thinking' : 'auto'; } catch { return 'auto'; }
+    try {
+      const savedMode = localStorage.getItem('atlas-mode');
+      if (savedMode === 'auto' || savedMode === 'thinking' || savedMode === 'fast') return savedMode;
+      return localStorage.getItem('atlas-deep-research') === '1' ? 'thinking' : 'auto';
+    } catch {
+      return 'auto';
+    }
   });
   const [modeOpen, setModeOpen] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [localSelectedModel, setLocalSelectedModel] = useState(() => {
     try {
-      const saved = localStorage.getItem('atlas-model');
-      if (saved && saved !== 'Atlas Large') return saved;
-      return 'Atlas Research (Gen-4 Local)';
+      return localStorage.getItem('atlas-model') || 'Atlas Research (Gen-4 Local)';
     } catch {
       return 'Atlas Research (Gen-4 Local)';
     }
@@ -181,8 +185,8 @@ export default function AtlasLanding({
   }, [selectedModel]);
 
   useEffect(() => {
-    try { localStorage.setItem('atlas-deep-research', isDeepResearch ? '1' : '0'); } catch {}
-  }, [isDeepResearch]);
+    try { localStorage.setItem('atlas-mode', mode); } catch {}
+  }, [mode]);
 
   const hasConversation = conversationTurns.length > 0;
   const scrollRef = useRef(null);
@@ -437,6 +441,7 @@ export default function AtlasLanding({
   };
 
   const handleSend = (text) => {
+    if (isPending) return;
     const prompt = (text || inputText).trim();
     const readyAttachments = attachments.filter((a) => a.status === 'READY');
     if (!prompt && readyAttachments.length === 0) return;
@@ -459,13 +464,11 @@ export default function AtlasLanding({
         finalPrompt,
         () => {
           setInputText('');
-          setAttachments([]);
+          setAttachments((prev) => prev.filter((a) => a.status !== 'READY'));
         },
-        { deepResearch: isDeepResearch, model: selectedModel, attachments: cleanAttachments }
+        { deepResearch: mode === 'thinking', mode, model: selectedModel, attachments: cleanAttachments }
       );
     }
-    setInputText('');
-    setAttachments([]);
   };
 
   return (
@@ -1077,6 +1080,12 @@ function ConversationThread({
                 </div>
               )}
 
+              {turn.stopped && !turn.isLoading && (
+                <div style={{ fontSize: '12px', color: TOKENS.colors.muted, marginTop: '6px', fontStyle: 'italic' }}>
+                  Generation stopped
+                </div>
+              )}
+
               {turn.error && (
                 <div role="alert" style={{ marginTop: '12px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                   <div style={{ color: '#B42318', fontSize: '13.5px', background: 'rgba(180, 35, 24, 0.08)', padding: '8px 12px', borderRadius: '8px', border: '1px solid rgba(180, 35, 24, 0.2)' }}>
@@ -1144,9 +1153,10 @@ function MessageActions({ text, onEdit }) {
   useEffect(() => {
     if (editing) {
       ref.current?.focus();
-      ref.current?.setSelectionRange(draft.length, draft.length);
+      const len = ref.current?.value?.length || 0;
+      ref.current?.setSelectionRange(len, len);
     }
-  }, [editing, draft.length]);
+  }, [editing]);
 
   const copy = async () => {
     try {

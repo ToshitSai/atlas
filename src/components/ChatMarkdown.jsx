@@ -13,12 +13,17 @@ function safeHttpUrl(value) {
   }
 }
 
+function stripThinkTags(text) {
+  return String(text || '').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trimStart();
+}
+
 /**
  * Renders assistant output with a standards-compliant Markdown parser.
  * Raw HTML is deliberately not enabled; links are limited to http(s) and open
  * in a separate tab, so generated or sourced content cannot inject markup.
  */
 function ChatMarkdown({ content }) {
+  const cleaned = stripThinkTags(content);
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
@@ -40,7 +45,17 @@ function ChatMarkdown({ content }) {
             </a>
           ) : <span>{children}</span>;
         },
-        pre: ({ children }) => <>{children}</>,
+        pre: ({ children }) => {
+          const childProps = React.isValidElement(children) ? children.props : null;
+          if (childProps?.className && /language-/.test(childProps.className)) {
+            return <>{children}</>;
+          }
+          return (
+            <pre className="my-3 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-alt)] p-3 font-mono text-xs leading-relaxed text-[var(--text-main)]">
+              {children}
+            </pre>
+          );
+        },
         code: ({ children, className }) => <CodeBlock className={className}>{children}</CodeBlock>,
         blockquote: ({ children }) => <blockquote className="border-l-2 border-[var(--accent)] pl-3 text-[var(--text-secondary)] italic my-3">{children}</blockquote>,
         hr: () => <hr className="my-4 border-[var(--border-subtle)]" />,
@@ -51,7 +66,7 @@ function ChatMarkdown({ content }) {
         tr: ({ children }) => <tr className="odd:bg-[var(--surface)] even:bg-[var(--surface-alt)]">{children}</tr>,
       }}
     >
-      {String(content || '')}
+      {cleaned}
     </ReactMarkdown>
   );
 }
@@ -59,9 +74,12 @@ function ChatMarkdown({ content }) {
 export default React.memo(ChatMarkdown, (previous, next) => previous.content === next.content);
 
 function CodeBlock({ children, className }) {
-  const raw = String(children || '').replace(/\n$/, '');
+  const raw = (Array.isArray(children) ? children.join('') : String(children ?? '')).replace(/\n$/, '');
   const language = (className || '').match(/language-([\w+-]+)/)?.[1];
-  if (!language) return <code className="rounded bg-[var(--surface-alt)] px-1.5 py-0.5 text-xs text-[var(--text-main)]">{children}</code>;
+  if (!language) {
+    if (raw.includes('\n')) return <code className="font-mono">{children}</code>;
+    return <code className="rounded bg-[var(--surface-alt)] px-1.5 py-0.5 text-xs text-[var(--text-main)]">{children}</code>;
+  }
   let highlighted = '';
   try {
     highlighted = hljs.getLanguage(language)

@@ -305,6 +305,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
 
   useEffect(() => {
     let cancelled = false;
+    let pendingTimerId = null;
     const requestEpoch = authEpochRef.current;
     if (initialUser) {
       setCurrentUser(initialUser);
@@ -316,7 +317,9 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
           sessionStorage.removeItem('atlas_pending_prompt');
           const pending = JSON.parse(pendingRaw);
           if (pending?.queryText) {
-            setTimeout(() => handleSendQuestion(pending.queryText, undefined, pending.actualOptions || {}, true), 50);
+            pendingTimerId = setTimeout(() => {
+              if (!cancelled) handleSendQuestion(pending.queryText, undefined, pending.actualOptions || {}, true);
+            }, 50);
           }
         }
       } catch { /* ignore */ }
@@ -334,7 +337,9 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
             sessionStorage.removeItem('atlas_pending_prompt');
             const pending = JSON.parse(pendingRaw);
             if (pending?.queryText) {
-              setTimeout(() => handleSendQuestion(pending.queryText, undefined, pending.actualOptions || {}, true), 50);
+              pendingTimerId = setTimeout(() => {
+                if (!cancelled) handleSendQuestion(pending.queryText, undefined, pending.actualOptions || {}, true);
+              }, 50);
             }
           }
         } catch { /* ignore */ }
@@ -346,7 +351,10 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
         clearLocalHistory();
       }
     });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      if (pendingTimerId) clearTimeout(pendingTimerId);
+    };
   }, []);
 
   const handleSignIn = async ({ email, password }) => {
@@ -365,6 +373,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
     if (loggedInUser && pendingChatRequestRef.current) {
       const queued = pendingChatRequestRef.current;
       pendingChatRequestRef.current = null;
+      try { sessionStorage.removeItem('atlas_pending_prompt'); } catch { /* ignore */ }
       setTimeout(() => handleSendQuestion(queued.queryText, queued.rawOptions, queued.actualOptions, true), 0);
     }
   };
@@ -385,6 +394,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
     if (loggedInUser && pendingChatRequestRef.current) {
       const queued = pendingChatRequestRef.current;
       pendingChatRequestRef.current = null;
+      try { sessionStorage.removeItem('atlas_pending_prompt'); } catch { /* ignore */ }
       setTimeout(() => handleSendQuestion(queued.queryText, queued.rawOptions, queued.actualOptions, true), 0);
     }
   };
@@ -414,7 +424,12 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
       setSysSettings((prev) => ({ ...prev, ...res.settings }));
     }
     if (typeof patch?.llmProvider === 'string') {
-      try { localStorage.setItem('atlas-model', patch.llmProvider); } catch {}
+      const nextModel = patch.llmProvider || 'Atlas Research (Gen-4 Local)';
+      setSelectedModel(nextModel);
+      try {
+        if (patch.llmProvider) localStorage.setItem('atlas-model', patch.llmProvider);
+        else localStorage.removeItem('atlas-model');
+      } catch {}
     }
   };
 
@@ -537,17 +552,21 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
     setErrorFeedback(null);
     setActiveNav('research');
     const isCasual = isCasualGreeting(cleanQuery);
-    const deepCheck = actualOptions.deepResearch === true ? true : (!isCasual && isLikelyDeepResearch(cleanQuery));
+    const requestedMode = actualOptions.mode || (actualOptions.deepResearch === true ? 'thinking' : 'auto');
+    const deepCheck = requestedMode === 'thinking'
+      ? true
+      : requestedMode === 'fast'
+        ? false
+        : (!isCasual && isLikelyDeepResearch(cleanQuery));
     const turnId = `${conversationId}:${Date.now()}`;
     const turnTimestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const requestId = createConversationId();
     const messageId = turnId;
     const attachments = Array.isArray(actualOptions.attachments) ? actualOptions.attachments : [];
-    let selectedModelName = actualOptions.model;
+    let selectedModelName = actualOptions.model || selectedModel;
     if (!selectedModelName) {
       try {
-        const saved = localStorage.getItem('atlas-model');
-        selectedModelName = (saved && saved !== 'Atlas Large') ? saved : 'Atlas Research (Gen-4 Local)';
+        selectedModelName = localStorage.getItem('atlas-model') || 'Atlas Research (Gen-4 Local)';
       } catch {
         selectedModelName = 'Atlas Research (Gen-4 Local)';
       }
@@ -624,6 +643,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
     // do not fabricate pending stages before the server has emitted one.
     setStageEvents([]);
 
+    let streamedAnyText = false;
     try {
       if (deepCheck) {
         // Deep Research Path - Stream activities
@@ -635,7 +655,9 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
             if (turn.id !== turnId) return turn;
             const currentActs = Array.isArray(turn.activities) ? [...turn.activities] : [];
             const eventKey = activity.id || `${activity.stage || 'res'}-${currentActs.length}`;
-            const existingIdx = currentActs.findIndex((a) => a.id === eventKey || a.stage === activity.stage);
+            const existingIdx = activity.id
+              ? currentActs.findIndex((a) => a.id === eventKey)
+              : currentActs.findIndex((a) => a.stage === activity.stage);
             const actItem = {
               id: eventKey,
               stage: activity.stage,
@@ -682,20 +704,22 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
           });
         };
 
-        const onResearchToken = (delta) => {
-          setStreamedResearchAnswer((prev) => prev + delta);
+        const onResearchToken = (delta, meta) => {
+          const replace = Boolean(meta?.replace);
+          if (delta && String(delta).trim()) streamedAnyText = true;
+          setStreamedResearchAnswer((prev) => (replace ? delta : prev + delta));
           setConversationTurns((prev) => prev.map((turn) => turn.id === turnId
-            ? { ...turn, answer: `${turn.answer || ''}${delta}` }
+            ? { ...turn, answer: replace ? delta : `${turn.answer || ''}${delta}` }
             : turn));
         };
 
         const res = await sendDeepResearchStream(
-          queryText,
+          cleanQuery,
           activeProject?.id,
           conversationId,
           null,
           null,
-          { requestId, messageId, ...(selectedModelName ? { model: selectedModelName } : {}) },
+          { requestId, messageId, mode: requestedMode, deepResearch: true, ...(selectedModelName ? { model: selectedModelName } : {}) },
           priorHistory,
           onActivity,
           onResearchToken,
@@ -707,6 +731,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
           setSessionState('COMPLETE');
           const reportText = res.report || res.response || '';
           if (reportText) {
+            streamedAnyText = true;
             setReportMd(reportText);
             setStreamedResearchAnswer(reportText);
             setLatestInsight(reportText.slice(0, 300) + '…');
@@ -719,15 +744,15 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
           }
           setResponseConfidence(res.confidence || null);
           setConfidenceChecking(true);
-          checkAnswerConfidence(reportText, res.sources || [], queryText).then((checked) => {
+          checkAnswerConfidence(reportText, res.sources || [], cleanQuery).then((checked) => {
             const confidence = checked?.confidence;
             if (!confidence) return;
             setResponseConfidence(confidence);
             setConversationTurns((prev) => prev.map((turn) => turn.id === turnId ? { ...turn, confidence } : turn));
-            saveLocalConversation({ ...newHistoryEntry, updatedAt: new Date().toISOString(), messages: [{ role: 'user', content: queryText }, { role: 'assistant', content: reportText, sources: res.sources || [], confidence }] }).catch(() => {});
+            saveLocalConversation({ ...newHistoryEntry, updatedAt: new Date().toISOString(), messages: [{ role: 'user', content: cleanQuery }, { role: 'assistant', content: reportText, sources: res.sources || [], confidence }] }).catch(() => {});
           }).catch((error) => console.warn('[confidence check failed]', error.message)).finally(() => setConfidenceChecking(false));
           saveLocalConversation({ ...newHistoryEntry, updatedAt: new Date().toISOString(), messages: [
-            { role: 'user', content: queryText, created_at: new Date().toISOString() },
+            { role: 'user', content: cleanQuery, created_at: new Date().toISOString() },
             { role: 'assistant', content: reportText, sources: res.sources || [], confidence: res.confidence || null, created_at: new Date().toISOString() },
           ] }).catch(() => {});
 
@@ -753,7 +778,9 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
             if (turn.id !== turnId) return turn;
             const currentActs = Array.isArray(turn.activities) ? [...turn.activities] : [];
             const eventKey = activity.id || `${activity.stage || 'chat'}-${currentActs.length}`;
-            const existingIdx = currentActs.findIndex((a) => a.id === eventKey || a.stage === activity.stage);
+            const existingIdx = activity.id
+              ? currentActs.findIndex((a) => a.id === eventKey)
+              : currentActs.findIndex((a) => a.stage === activity.stage);
             const actItem = {
               id: eventKey,
               stage: activity.stage,
@@ -779,17 +806,20 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
           onToken: (delta, meta) => {
             const replace = Boolean(meta?.replace);
             streamed = replace ? delta : streamed + delta;
+            if (streamed && streamed.trim()) streamedAnyText = true;
             console.debug('[Atlas raw stream chunk]', delta);
             setNormalAnswer(() => streamed);
             setConversationTurns((prev) => prev.map((turn) => turn.id === turnId ? { ...turn, answer: streamed } : turn));
           },
           onActivity: onChatActivity,
           conversationHistory: priorHistory,
-          correlation: { requestId, messageId, ...(selectedModelName ? { model: selectedModelName } : {}) },
+          correlation: { requestId, messageId, mode: requestedMode, deepResearch: false, ...(selectedModelName ? { model: selectedModelName } : {}) },
           signal: requestController.signal,
           variation: Boolean(actualOptions.variation),
           previousAnswer: actualOptions.previousAnswer || '',
           attachments,
+          mode: requestedMode,
+          deepResearch: false,
         });
 
         setSessionState('COMPLETE');
@@ -885,7 +915,10 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
       }
       if (err?.name === 'AbortError' || requestController.signal.aborted) {
         setConversationTurns((prev) => prev.map((turn) => turn.id === turnId ? { ...turn, isLoading: false, stopped: true } : turn));
-        setErrorFeedback('Stopped');
+        setSessionState((prev) => (prev === 'IN_PROGRESS' ? 'CANCELLED' : prev));
+        if (requestControllerRef.current === requestController) {
+          setErrorFeedback('Stopped');
+        }
         return;
       }
       // If streamed content was already captured, do not spoil a valid answer with an error banner
@@ -900,19 +933,17 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
           error: typeof err?.message === 'string' ? err.message : 'Error generating response'
         };
       }));
-      setSessionState((prev) => {
-        const hasText = conversationTurns.some((t) => t.id === turnId && t.answer && t.answer.trim().length > 0);
-        return hasText ? 'COMPLETE' : 'FAILED';
-      });
-      setErrorFeedback((prev) => {
-        const hasText = conversationTurns.some((t) => t.id === turnId && t.answer && t.answer.trim().length > 0);
-        if (hasText) return null;
+      setSessionState(() => (streamedAnyText ? 'COMPLETE' : 'FAILED'));
+      setErrorFeedback(() => {
+        if (streamedAnyText) return null;
         return err?.name === 'TypeError' ? 'Connection lost' : `Submission failed: ${err.message || 'Unknown error'}`;
       });
     } finally {
-      setIsPending(false);
-      if (requestControllerRef.current === requestController) requestControllerRef.current = null;
-      sendingRef.current = false;
+      if (requestControllerRef.current === requestController) {
+        setIsPending(false);
+        requestControllerRef.current = null;
+        sendingRef.current = false;
+      }
     }
   };
 
@@ -952,6 +983,8 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
         current.sources = message.sources || message.metadata?.sources || [];
         current.confidence = message.confidence || message.metadata?.confidence || null;
         current.activity = message.activity || message.research_steps || message.metadata?.activity || [];
+        current.activities = current.activity;
+        current.attachments = message.attachments || message.metadata?.attachments || current.attachments || [];
         current.completedAt = message.created_at ? new Date(message.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : (message.timestamp || '');
       }
     }
@@ -1001,7 +1034,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
     const path = window.location.pathname;
     if (path.startsWith('/atlas')) {
       const sub = path.replace(/^\/atlas\/?/, '');
-      if (['research', 'experiments', 'sources', 'hypotheses', 'reports', 'history'].includes(sub)) {
+      if (['research', 'experiments', 'sources', 'hypotheses', 'reports', 'history', 'training'].includes(sub)) {
         setActiveNav(sub);
       }
     } else if (!path.startsWith('/chat/')) {

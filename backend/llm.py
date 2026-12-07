@@ -216,6 +216,9 @@ def call_gemini_api(prompt: str, system_prompt: Optional[str] = None, timeout: i
 
     models = _gemini_candidate_models()
     for model in models:
+        rem = remaining_llm_budget()
+        if rem is not None and rem <= 1.0:
+            break
         start = time.monotonic()
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
@@ -397,8 +400,58 @@ def cloud_fallback_allowed() -> bool:
 
 
 def _strip_think_tags(text: str) -> str:
-    """Remove model reasoning/think tags if an upstream local server emits them."""
-    return re.sub(r"<think>[\s\S]*?</think>\s*", "", str(text or "")).strip()
+    """Remove model reasoning/think tags (including unclosed trailing blocks)."""
+    return re.sub(r"<think>[\s\S]*?(?:</think>|\Z)", "", str(text or ""), flags=re.IGNORECASE).strip()
+
+
+class _ThinkTagStreamFilter:
+    """Incremental filter that strips <think>...</think> blocks from streamed deltas."""
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._in_think = False
+
+    def feed(self, delta: str) -> str:
+        if not delta:
+            return ""
+        self._buf += delta
+        out: List[str] = []
+        while self._buf:
+            if self._in_think:
+                end_idx = self._buf.lower().find("</think>")
+                if end_idx == -1:
+                    if len(self._buf) > 8:
+                        self._buf = self._buf[-8:]
+                    break
+                self._buf = self._buf[end_idx + 8:].lstrip("\r\n")
+                self._in_think = False
+            else:
+                start_idx = self._buf.lower().find("<think>")
+                if start_idx == -1:
+                    # Keep a short suffix in case "<think>" is split across chunks
+                    keep = 0
+                    lower = self._buf.lower()
+                    for k in range(1, min(7, len(lower) + 1)):
+                        if "<think>".startswith(lower[-k:]):
+                            keep = k
+                    emit_len = len(self._buf) - keep
+                    if emit_len > 0:
+                        out.append(self._buf[:emit_len])
+                        self._buf = self._buf[emit_len:]
+                    break
+                if start_idx > 0:
+                    out.append(self._buf[:start_idx])
+                self._buf = self._buf[start_idx + 7:]
+                self._in_think = True
+        return "".join(out)
+
+    def flush(self) -> str:
+        if self._in_think or not self._buf:
+            self._buf = ""
+            return ""
+        rem = self._buf
+        self._buf = ""
+        return rem
 
 
 def call_local_api(prompt: str, system_prompt: Optional[str] = None, timeout: int = _DEFAULT_TIMEOUT, max_tokens: Optional[int] = None, return_details: bool = False) -> Any:
@@ -618,21 +671,28 @@ def stream_local_api(prompt: str, system_prompt: Optional[str] = None, timeout: 
     if os.environ.get("LOCAL_LLM_API_KEY"):
         headers["Authorization"] = f"Bearer {os.environ['LOCAL_LLM_API_KEY']}"
     chunks: List[str] = []
+    think_filter = _ThinkTagStreamFilter()
     try:
         req = urllib.request.Request(f"{base}/v1/chat/completions", data=json.dumps(payload).encode(), headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as response:
             ctype = str(response.headers.get("Content-Type") or "").lower()
             if "application/json" in ctype and "text/event-stream" not in ctype:
                 body = json.loads(response.read().decode("utf-8", "replace"))
-                text = (((body.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
+                raw_text = (((body.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
+                text = _strip_think_tags(raw_text)
                 if text:
                     _emit(on_token, text)
                 return text or None
             for obj in _iter_sse_json(response):
                 delta = (((obj.get("choices") or [{}])[0].get("delta") or {}).get("content")) or ""
-                if delta:
-                    chunks.append(delta)
-                    _emit(on_token, delta)
+                clean_delta = think_filter.feed(delta)
+                if clean_delta:
+                    chunks.append(clean_delta)
+                    _emit(on_token, clean_delta)
+            tail = think_filter.flush()
+            if tail:
+                chunks.append(tail)
+                _emit(on_token, tail)
         full = "".join(chunks)
         return full if full.strip() else None
     except Exception as exc:
@@ -867,6 +927,9 @@ def _stream_gemini(prompt: str, system_prompt: Optional[str], on_token: Callable
 
     models = _gemini_candidate_models()
     for model in models:
+        rem = remaining_llm_budget()
+        if rem is not None and rem <= 1.0:
+            break
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse&key={api_key}"
         req = urllib.request.Request(url, data=data_bytes, headers=headers)
         collected = []
@@ -943,8 +1006,13 @@ def _stream_local(prompt: str, system_prompt: Optional[str], on_token: Callable[
     return stream_local_api(prompt, system_prompt, timeout=timeout, max_tokens=max_tokens, on_token=on_token)
 
 
+def _stream_openai_adapter(prompt: str, system_prompt: Optional[str], on_token: Callable[[str], None], timeout: int, max_tokens: Optional[int]) -> Optional[str]:
+    """Adapter giving stream_openai_api the _stream_* calling convention."""
+    return stream_openai_api(prompt, system_prompt, timeout=timeout, max_tokens=max_tokens, on_token=on_token)
+
+
 _STREAM_FUNCS = {
-    "openai": _stream_openai,
+    "openai": _stream_openai_adapter,
     "gemini": _stream_gemini,
     "anthropic": _stream_anthropic,
     "mistral": _stream_mistral,
@@ -976,6 +1044,8 @@ def query_llm_stream(
     if explicit != "auto":
         if explicit in _STREAM_FUNCS and os.environ.get(_PROVIDER_KEY_ENV[explicit]):
             ordered = [explicit]
+        else:
+            return None
     elif preference:
         for name in preference:
             if name in _STREAM_FUNCS and os.environ.get(_PROVIDER_KEY_ENV[name]) and name not in ordered:
@@ -994,21 +1064,28 @@ def query_llm_stream(
                     ordered.append(name)
 
     emitted = False
+    stream_filter = _ThinkTagStreamFilter()
 
     def stream_callback(delta: str):
         nonlocal emitted
-        if delta:
+        clean_delta = stream_filter.feed(delta)
+        if clean_delta:
             emitted = True
-            on_token(delta)
+            on_token(clean_delta)
 
     for name in ordered:
         fn = _STREAM_FUNCS[name]
         try:
             res = fn(prompt, system_prompt, stream_callback, timeout, max_tokens)
-            if res and res.strip():
+            tail = stream_filter.flush()
+            if tail:
+                emitted = True
+                on_token(tail)
+            cleaned_res = _strip_think_tags(res) if res else ""
+            if cleaned_res:
                 record_provider_outcome(name, True, "stream")
                 _trace_succeeded()
-                return res.strip()
+                return cleaned_res
             if emitted:
                 record_provider_outcome(name, False, "partial_stream")
                 return res.strip() if isinstance(res, str) and res.strip() else None
@@ -1092,7 +1169,6 @@ def query_llm(
             local_pref = ["local"]
             if cloud_fallback_allowed():
                 local_pref.extend([p for p in ("openai", "gemini", "anthropic", "mistral") if os.environ.get(_PROVIDER_KEY_ENV[p])])
-            _provider_preference.set(tuple(local_pref))
             providers = tuple(_PROVIDER_FUNCS[name] for name in local_pref)
             sequential = True
         elif role == "critic":

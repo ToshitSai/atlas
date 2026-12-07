@@ -79,8 +79,8 @@ export default function ProgressiveMarkdown({ content = '', streaming = false, o
     setVisible(safeContent);
     onRevealAll?.();
   };
-  return <div className={streaming ? 'progressive-answer is-streaming' : 'progressive-answer'} onClick={reveal} onKeyDown={(event) => { if (event.key === 'Escape') reveal(); }} tabIndex={streaming ? 0 : undefined}>
+  return <div className={streaming ? 'progressive-answer is-streaming' : 'progressive-answer'} onKeyDown={(event) => { if (event.key === 'Escape') reveal(); }} tabIndex={streaming ? 0 : undefined}>
     <ChatMarkdown content={visible} />
-    {!instant && queueRef.current.length > 0 && <button type="button" className="progressive-skip" onClick={(event) => { event.stopPropagation(); reveal(); }}>Skip</button>}
+    {!instant && visible.length < safeContent.length && <button type="button" className="progressive-skip" onClick={(event) => { event.stopPropagation(); reveal(); }}>Skip</button>}
   </div>;
 }
