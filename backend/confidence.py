@@ -57,7 +57,9 @@ def run_evidence_check(answer: str, sources: List[Dict[str, Any]] | None = None,
     """Deterministic evidence pass used after answer delivery; never invents support."""
     sources = [s for s in (sources or []) if isinstance(s, dict)]
     claims = extract_claims(answer)
-    if not sources and question:
+    from backend.intent_router import _is_no_search_request
+    skip_bg_search = _is_no_search_request(question) or (len(str(answer or "").strip()) < 60 and not sources)
+    if not sources and question and not skip_bg_search:
         try:
             from backend.web_search import search_web
             providers = [name for name, key in (("Tavily", "TAVILY_API_KEY"), ("Serper", "SERPER_API_KEY"), ("Brave", "BRAVE_API_KEY"), ("Scrape.do", "SCRAPE_DO_API_KEY")) if os.environ.get(key)]

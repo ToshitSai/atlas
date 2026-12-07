@@ -1178,7 +1178,14 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
     # X" as EXPLANATION and invoke the LLM, which risks unsourced facts.  For
     # every routed web lookup, replace that path with the real provider result.
     # GEN-3.3.12: Never overwrite deterministic clock utility answers (taskType == 'datetime').
-    if routing_decision.get("mode") == "web_search" and weather_result is None and not decomposition.get("mixed") and res.get("taskType") != "datetime" and not (res.get("intent") == "WEB_SEARCH" and res.get("sources")):
+    from backend.intent_router import _is_no_search_request
+    no_search_requested = _is_no_search_request(message)
+    if no_search_requested:
+        res["sources"] = []
+        res["activityTier"] = "none"
+        res["noSearch"] = True
+        res["taskCategory"] = "LOCAL_ONLY"
+    if not no_search_requested and routing_decision.get("mode") == "web_search" and weather_result is None and not decomposition.get("mixed") and res.get("taskType") != "datetime" and not (res.get("intent") == "WEB_SEARCH" and res.get("sources")):
         current_activity_tier = "compact"
         try:
             from backend.web_search import clean_snippet, search_web
@@ -2319,7 +2326,9 @@ async def upload_rag_file(
     from backend.rag_service import service as rag_svc
     name = file.filename or "document"
     content = await _read_upload_limited(file, 50 * 1024 * 1024)
-    owner = getattr(request.state, "anon_id", "anonymous") if request else "anonymous"
+    owner = getattr(request.state, "anon_id", "") if request else ""
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
 
     # Determine workflow: "knowledge_base" or "chat_attachment"
     wf = workflow
@@ -2391,7 +2400,9 @@ async def download_rag_file(file_id: str, request: Request):
     from backend.rag_service import safe_filename, service as rag_svc
     from database.file_store import get_file_store
 
-    owner = getattr(request.state, "anon_id", "anonymous") if request else "anonymous"
+    owner = getattr(request.state, "anon_id", "") if request else ""
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
 
     # 1. Authorize: query document record for this owner session
     doc = rag_svc.get_document(file_id, owner_session=owner)
@@ -2462,7 +2473,9 @@ async def download_rag_file(file_id: str, request: Request):
 async def list_rag_files(request: Request):
     """List indexed RAG documents for this anonymous session."""
     from backend.rag_service import service as rag_svc
-    owner = getattr(request.state, "anon_id", "anonymous")
+    owner = getattr(request.state, "anon_id", "") if request else ""
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
     docs = rag_svc.list_documents(owner_session=owner)
     return {"documents": docs, "total": len(docs)}
 
@@ -2472,7 +2485,9 @@ async def list_rag_files(request: Request):
 async def delete_rag_file(file_id: str, request: Request):
     """Delete an indexed document and its vector embeddings with session authorization."""
     from backend.rag_service import service as rag_svc
-    owner = getattr(request.state, "anon_id", "anonymous")
+    owner = getattr(request.state, "anon_id", "") if request else ""
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
 
     # Authorize: check if document belongs to another session
     if hasattr(rag_svc.storage, "get_document_any_owner"):
@@ -2493,7 +2508,9 @@ async def delete_rag_file(file_id: str, request: Request):
 async def get_user_memory(request: Request, category: Optional[str] = None):
     """List long-term user memory entries for this session (Layer 2)."""
     from backend.rag_service import service as rag_svc
-    owner = getattr(request.state, "anon_id", "anonymous")
+    owner = getattr(request.state, "anon_id", "") if request else ""
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
     memories = rag_svc.list_user_memories(owner_session=owner, category=category)
     return {"memories": memories, "count": len(memories)}
 
@@ -2502,7 +2519,9 @@ async def get_user_memory(request: Request, category: Optional[str] = None):
 async def add_user_memory(payload: dict, request: Request):
     """Save an approved user memory entry (Layer 2)."""
     from backend.rag_service import service as rag_svc
-    owner = getattr(request.state, "anon_id", "anonymous")
+    owner = getattr(request.state, "anon_id", "") if request else ""
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
     content = (payload.get("content") or "").strip()
     if not content:
         raise HTTPException(status_code=400, detail="Memory content is required.")
@@ -2523,7 +2542,9 @@ async def add_user_memory(payload: dict, request: Request):
 async def delete_user_memory_endpoint(memory_id: str, request: Request):
     """Delete an approved user memory entry (Layer 2)."""
     from backend.rag_service import service as rag_svc
-    owner = getattr(request.state, "anon_id", "anonymous")
+    owner = getattr(request.state, "anon_id", "") if request else ""
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
     deleted = rag_svc.delete_user_memory(memory_id, owner_session=owner)
     if not deleted:
         raise HTTPException(status_code=404, detail="Memory entry not found or belongs to another session.")
@@ -2547,7 +2568,9 @@ async def live_search_endpoint(payload: dict):
 @app.get("/api/research/memory")
 async def get_research_memory(request: Request, q: Optional[str] = None, limit: int = 10):
     from backend.rag_service import service as rag_svc
-    owner = getattr(request.state, "anon_id", "anonymous")
+    owner = getattr(request.state, "anon_id", "") if request else ""
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
     entries = rag_svc.get_research_memory(owner_session=owner, query=q, limit=limit)
     return {"entries": entries, "count": len(entries)}
 
@@ -2555,7 +2578,9 @@ async def get_research_memory(request: Request, q: Optional[str] = None, limit: 
 @app.post("/api/research/memory")
 async def add_research_memory(payload: dict, request: Request):
     from backend.rag_service import service as rag_svc
-    owner = getattr(request.state, "anon_id", "anonymous")
+    owner = getattr(request.state, "anon_id", "") if request else ""
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
     topic = payload.get("topic") or "General"
     finding = payload.get("finding") or ""
     if not finding:
@@ -2574,7 +2599,9 @@ async def add_research_memory(payload: dict, request: Request):
 @app.get("/api/files/{file_id}")
 async def rag_file_status(file_id: str, request: Request):
     from backend.rag_service import service as rag_svc
-    owner = getattr(request.state, "anon_id", "anonymous")
+    owner = getattr(request.state, "anon_id", "") if request else ""
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
     doc = rag_svc.get_document(file_id, owner_session=owner)
     if doc:
         return {

@@ -607,6 +607,18 @@ def assess_research_complexity(message: str) -> Dict[str, Any]:
     return {"complexity_score": min(score, 10), "signals": signals}
 
 
+_NO_SEARCH_RE = re.compile(
+    r"\b(?:without\s+(?:using\s+)?(?:web\s+)?search|do\s+not\s+(?:use\s+)?(?:web\s+)?search|"
+    r"don'?t\s+(?:use\s+)?(?:web\s+)?search|no\s+web\s+search|offline\s+only|"
+    r"without\s+citing|no\s+citations?)\b",
+    re.I,
+)
+
+
+def _is_no_search_request(message: str) -> bool:
+    return bool(_NO_SEARCH_RE.search(message or ""))
+
+
 def classify_research_route(message: str) -> Dict[str, Any]:
     """Return the strict normal/web/deep routing decision and its evidence."""
     text = (message or "").strip().lower()
@@ -615,6 +627,8 @@ def classify_research_route(message: str) -> Dict[str, Any]:
               "reason": "A direct answer is sufficient for this request.",
               "requires_web": False, "requires_deep_research": False, **assessment}
     if not text:
+        return normal
+    if _is_no_search_request(message):
         return normal
     # Multi-part stress tests are framing/reasoning tasks, not requests to
     # explain the keyword "stress-test". Preserve each requested part so the
@@ -1122,6 +1136,9 @@ def classify_intent(
     if confirm_exact or confirm_pattern:
         return "CONFIRM_PENDING_ACTION"
 
+    if _is_no_search_request(message):
+        return "EXPLANATION"
+
     # 1b. PROJECT_IDENTITY — questions about who founded/created Atlas, creator background, or what Atlas is.
     from backend.project_identity import is_identity_intent
     if is_identity_intent(message):
@@ -1397,7 +1414,7 @@ def classify_intent(
     #     Bounded by the request budget: skips entirely when it is exhausted.
     try:
         system_prompt = (
-            "Classify user intent into EXACTLY ONE: CONFIRM_PENDING_ACTION, "
+            "Classify user intent into EXACTLY ONE: "
             "EXPLANATION, ENTITY_INFORMATION, CODING, DEEP_RESEARCH, DATASET_RESEARCH, DATA_ANALYSIS, DOCUMENT_ANALYSIS, "
             "RESEARCH_START, RESEARCH_FOLLOWUP, RESEARCH_CONTROL, REPORT_REQUEST, "
             "TECHNICAL_DETAILS, CASUAL_CHAT, MATHEMATICS, WEB_SEARCH, "
@@ -1413,6 +1430,8 @@ def classify_intent(
             clean = llm_res.strip().upper().replace('"', '').replace("'", "")
             for cat in INTENT_CATEGORIES:
                 if cat in clean:
+                    if cat == "CONFIRM_PENDING_ACTION":
+                        return "EXPLANATION"
                     return cat
     except Exception:
         pass
@@ -1459,7 +1478,7 @@ def _conversation_context(session_id: Optional[str], limit: int = 6,
     # The client includes its bounded rendered transcript with each turn. This
     # is a stateless-server fallback, not a replacement for persisted history.
     # It prevents context loss when a serverless instance has no prior memory.
-    if client_history and len(msgs) <= 1:
+    if client_history and (len(msgs) <= 1 or len(client_history) >= len(msgs)):
         safe_history = [
             {"role": item.get("role"), "content": str(item.get("content") or "")[:2000]}
             for item in client_history[-20:]
@@ -1472,7 +1491,7 @@ def _conversation_context(session_id: Optional[str], limit: int = 6,
         role = "User" if m.get("role") == "user" else "Assistant"
         content = (m.get("content") or "").strip().replace("\n", " ")
         if content:
-            lines.append(f"{role}: {content[:280]}")
+            lines.append(f"{role}: {content[:1500]}")
 
     # Layer 2: Long-term User Memories (isolated by owner_session)
     user_mem_block = ""
@@ -2028,8 +2047,19 @@ def _extract_timezone(message: str) -> tuple[str, str]:
     return "UTC", "UTC"
 
 
+_HISTORICAL_DATE_GUARD_RE = re.compile(
+    r"\b(?:did|was|were|will|launch|launched|born|died|founded|released|started|ended|happened|occurred|invented|discovered|built|created|mission|artemis|apollo|war|battle|election)\b",
+    re.I,
+)
+
+
 def _is_datetime_query(msg_clean: str) -> bool:
-    return bool(_DATETIME_QUERY_RE.search(msg_clean or ""))
+    text = msg_clean or ""
+    if not _DATETIME_QUERY_RE.search(text):
+        return False
+    if _HISTORICAL_DATE_GUARD_RE.search(text) and not re.search(r"\b(?:today|now|current|currently|right\s+now)\b", text, re.I):
+        return False
+    return True
 
 
 def handle_intent_message(

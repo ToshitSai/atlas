@@ -539,30 +539,6 @@ export default function AtlasHomeScreen(props) {
         }}
       >
         <div style={{ position: "relative", display: "flex", alignItems: "center", gap: 8 }}>
-          {typeof onOpenMobileMenu === "function" && (
-            <button
-              type="button"
-              aria-label="Open menu"
-              onClick={onOpenMobileMenu}
-              className="md:hidden"
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 10,
-                border: "1px solid " + TOKENS.line,
-                backgroundColor: TOKENS.card,
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                cursor: "pointer",
-                color: TOKENS.ink,
-              }}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <path d="M4 6h16M4 12h16M4 18h16" />
-              </svg>
-            </button>
-          )}
           <div data-atlas-dropdown="true" style={{ position: "relative" }}>
             <motion.button
               type="button"
@@ -583,38 +559,6 @@ export default function AtlasHomeScreen(props) {
               fontFamily: TOKENS.sans,
             }}
           >
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(3, 9px)",
-                gap: 3,
-              }}
-            >
-              {LOGO_TILES.map(function (tileColor, i) {
-                return (
-                  <div key={i} style={{ width: 9, height: 9 }}>
-                    <motion.div
-                      animate={{
-                        scale: [1, 0.72, 1],
-                        opacity: [1, 0.5, 1],
-                      }}
-                      transition={{
-                        duration: 2.6,
-                        repeat: Infinity,
-                        ease: "easeInOut",
-                        delay: i * 0.35,
-                      }}
-                      style={{
-                        width: 9,
-                        height: 9,
-                        backgroundColor: tileColor,
-                        borderRadius: 1,
-                      }}
-                    />
-                  </div>
-                );
-              })}
-            </div>
             <span
               style={{
                 fontSize: 15.5,

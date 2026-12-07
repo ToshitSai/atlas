@@ -836,7 +836,8 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
         setSessionState('COMPLETE');
         const finalAnswer = res.response || streamed || 'No response returned.';
         // GEN-3.3.12: Utility responses (time/date) explicitly send sources:[] — respect that.
-        const isUtility = res.taskCategory === 'TIME_AND_DATE' || res.taskType === 'datetime';
+        const finalTaskCategory = res.taskCategory || 'GENERAL_KNOWLEDGE';
+        const isUtility = finalTaskCategory === 'TIME_AND_DATE' || finalTaskCategory === 'LOCAL_ONLY' || res.taskType === 'datetime' || Boolean(res.noSearch);
         const finalSources = isUtility ? [] : (Array.isArray(res.sources) ? res.sources : []);
         setNormalAnswer(finalAnswer);
         setNormalSources(finalSources);

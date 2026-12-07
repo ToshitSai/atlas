@@ -37,6 +37,22 @@ from backend.rag_storage import (
 SUPPORTED_EXTENSIONS = ALL_SUPPORTED_EXTENSIONS
 
 
+def _contains_sensitive_credentials(text: str) -> bool:
+    """Detect obvious credentials, private keys, or backup recovery-code dumps."""
+    if not text:
+        return False
+    low = text.lower()
+    if "-----begin " in low and "private key-----" in low:
+        return True
+    if any(tok in text for tok in ("ghp_", "gho_", "AIzaSy", "sk-proj-", "AKIA")):
+        return True
+    if ("recovery code" in low or "backup code" in low or "backup recovery" in low):
+        hex_codes = re.findall(r"\b[0-9a-f]{6,12}-[0-9a-f]{6,12}\b", low)
+        if len(hex_codes) >= 3:
+            return True
+    return False
+
+
 def safe_filename(name: str) -> str:
     name = os.path.basename((name or "").replace("\\", "/"))
     name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._")
@@ -252,6 +268,11 @@ class RAGService:
         # 1. Multi-format extraction (documents + multimodal images)
         sections, extra_meta = extract_document_or_image(clean_name, content, owner_session=owner_session)
 
+        # Block obvious credentials / recovery-code dumps from indexing
+        combined_extracted = "\n".join(str(s.get("text") or "") for s in (sections or []))
+        if _contains_sensitive_credentials(combined_extracted):
+            raise ValueError("Document contains sensitive credentials or recovery codes and cannot be indexed.")
+
         # 2. Secure original file storage
         try:
             store_original_file(doc_id, clean_name, content, owner_session)
@@ -322,6 +343,24 @@ class RAGService:
         Priority 3: Documents in persistent knowledge base when relevant.
         Priority 4: General model knowledge (clean fallback, no forced unrelated docs).
         """
+        if os.environ.get("ATLAS_RAG_ENABLED", "true").strip().lower() in ("0", "false", "no"):
+            return {
+                "active": False,
+                "chunks": [],
+                "context_text": "",
+                "citations": [],
+                "diagnostics": {"priority_tier": 4, "retrieval_method": "rag_disabled"}
+            }
+
+        if not owner_session or owner_session == "anonymous":
+            return {
+                "active": False,
+                "chunks": [],
+                "context_text": "",
+                "citations": [],
+                "diagnostics": {"priority_tier": 4, "retrieval_method": "denied_missing_owner"}
+            }
+
         if rag_mode == "off":
             return {
                 "active": False,
@@ -409,8 +448,21 @@ class RAGService:
                     retrieval_method = "conversation_history_attachment"
                     previous_context_reused = True
 
-        # Priority 3: Persistent Knowledge Base (searches all user_docs)
+        # Opt-in retrieval only: do not scan persistent knowledge base unless
+        # explicitly requested via rag_mode="knowledge_base" and allowed by config.
         if target_doc_ids is None:
+            allow_kb = (
+                rag_mode == "knowledge_base"
+                and os.environ.get("ATLAS_DISABLE_KB_AUTOPROBE", "true").strip().lower() not in ("1", "true", "yes")
+            )
+            if not allow_kb:
+                return {
+                    "active": False,
+                    "chunks": [],
+                    "context_text": "",
+                    "citations": [],
+                    "diagnostics": {"priority_tier": 4, "retrieval_method": "opt_in_no_selection"}
+                }
             priority_tier = 3
             retrieval_method = "persistent_knowledge_base"
 
@@ -435,6 +487,7 @@ class RAGService:
             limit=search_limit,
             document_ids=target_doc_ids
         )
+        hits = [h for h in hits if not _contains_sensitive_credentials(str(h.get("content") or h.get("text") or ""))]
 
         # Fallback for Priority 1 & 2: If query was exploratory/advisory (e.g., "What is this?",
         # "Based on my resume what roles can I apply?", "Summarize"), BM25 score may be low.
