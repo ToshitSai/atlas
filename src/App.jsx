@@ -1010,7 +1010,14 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
         current.confidence = message.confidence || message.metadata?.confidence || null;
         current.activity = message.activity || message.research_steps || message.metadata?.activity || [];
         current.activities = current.activity;
-        current.attachments = message.attachments || message.metadata?.attachments || current.attachments || [];
+        const docAttachments = (current.sources || [])
+          .filter((s) => s && (s.document_id || s.type === 'document'))
+          .map((s) => ({
+            id: s.document_id || s.id,
+            document_id: s.document_id || s.id,
+            filename: s.source || s.title || 'document',
+          }));
+        current.attachments = message.attachments || message.metadata?.attachments || (current.attachments?.length ? current.attachments : docAttachments);
         current.completedAt = message.created_at ? new Date(message.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : (message.timestamp || '');
       }
     }

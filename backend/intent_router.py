@@ -3509,6 +3509,8 @@ def _handle_intent_message_impl(
                         is_what_is_this = any(p in message.lower() for p in ("what is this", "what is the file", "what is this readme", "explain this file", "summarize this"))
                         instruction_stopwords = {
                             "what", "where", "when", "which", "whose", "why", "how", "who", "whom",
+                            "many", "much", "have", "has", "had", "can", "could", "will", "would", "should",
+                            "there", "their", "they", "use", "uses", "used", "using",
                             "is", "are", "was", "were", "be", "been", "being", "does", "do", "did",
                             "the", "and", "or", "for", "with", "about", "from", "into", "during", "including",
                             "document", "documents", "file", "files", "text", "page", "pages", "this", "that",
@@ -3551,19 +3553,25 @@ def _handle_intent_message_impl(
                             resp_text = "\n\n".join(lines[:3]).strip()
 
         else:
-            docs = rag_svc.list_documents(owner_session=owner_session)
-            if docs:
+            if attachments and len(attachments) > 0:
                 resp_text = (
-                    f"I found {len(docs)} document(s) in your workspace ({', '.join(d['filename'] for d in docs[:3])}), "
-                    f"but could not find a relevant section matching your query: '{message}'. "
-                    "Could you specify a particular section, keyword, or page to look for?"
+                    "The attached document is not indexed or readable in your session. "
+                    "Please verify the file finished uploading or re-attach a supported readable file."
                 )
             else:
-                resp_text = (
-                    "No documents have been uploaded to your session yet. "
-                    "You can upload PDF, DOCX, TXT, CSV, JSON, Markdown, or source code files using the upload button, "
-                    "and I will index them for semantic search and document analysis."
-                )
+                docs = rag_svc.list_documents(owner_session=owner_session)
+                if docs:
+                    resp_text = (
+                        f"I found {len(docs)} document(s) in your workspace ({', '.join(d['filename'] for d in docs[:3])}), "
+                        f"but could not find a relevant section matching your query: '{message}'. "
+                        "Could you specify a particular section, keyword, or page to look for?"
+                    )
+                else:
+                    resp_text = (
+                        "No documents have been uploaded to your session yet. "
+                        "You can upload PDF, DOCX, TXT, CSV, JSON, Markdown, or source code files using the upload button, "
+                        "and I will index them for semantic search and document analysis."
+                    )
 
         if activity_callback:
             activity_callback({

@@ -587,7 +587,8 @@ class ResearchStore:
                        activity: Optional[List[Dict[str, Any]]] = None,
                        confidence: Optional[Dict[str, Any]] = None,
                        max_history: int = 200,
-                       message_id: Optional[str] = None):
+                       message_id: Optional[str] = None,
+                       attachments: Optional[List[Dict[str, Any]]] = None):
         """Append a single conversational message to the session history.
 
         Stored as its own row (id, role, content, timestamp, intent, topic,
@@ -609,6 +610,7 @@ class ResearchStore:
             "pending_action": pending_action,
             "activity": activity or [],
             "confidence": confidence,
+            "attachments": attachments or [],
         }
         with self.lock:
             if self.repo is not None and self._db_healthy:
