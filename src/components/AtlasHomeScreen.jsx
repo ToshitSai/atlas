@@ -174,13 +174,74 @@ export default function AtlasHomeScreen(props) {
   var previewImageState = useState(null);
   var previewImage = previewImageState[0];
   var setPreviewImage = previewImageState[1];
+  var attachmentNoticeState = useState("");
+  var attachmentNotice = attachmentNoticeState[0];
+  var setAttachmentNotice = attachmentNoticeState[1];
+  var pendingSendRef = useRef(null);
+
+  useEffect(function () {
+    if (!pendingSendRef.current) return;
+    var hasInFlight = attachments.some(function (a) {
+      return a.status === "UPLOADING" || a.status === "EXTRACTING" || a.status === "INDEXING" || a.status === "STORING";
+    });
+    if (hasInFlight) return;
+    var hasFailed = attachments.some(function (a) { return a.status === "FAILED"; });
+    if (hasFailed) {
+      pendingSendRef.current = null;
+      setAttachmentNotice("Please retry or remove the failed attachment before sending.");
+      return;
+    }
+    var queued = pendingSendRef.current;
+    pendingSendRef.current = null;
+    setAttachmentNotice("");
+    handleSend(null, queued);
+  }, [attachments]);
 
   async function processFiles(files) {
+    setAttachmentNotice("");
     var fileList = Array.from(files || []);
     for (var i = 0; i < fileList.length; i++) {
       (async function (file) {
         var tempId = "att-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
         var isImg = file.type && file.type.startsWith("image/");
+        var ext = (file.name.split(".").pop() || "").toLowerCase();
+        var supportedExts = ["pdf","docx","txt","md","markdown","csv","tsv","xlsx","json","html","htm","xml","pptx","py","js","ts","jsx","tsx","java","c","cpp","rs","go","sql","sh","yaml","yml","png","jpg","jpeg","webp","gif"];
+        if (supportedExts.indexOf(ext) === -1) {
+          setAttachments(function (prev) {
+            return prev.concat([{
+              tempId: tempId,
+              rawFile: file,
+              filename: file.name,
+              size: file.size,
+              doc_type: ext || "file",
+              is_image: Boolean(isImg),
+              previewUrl: null,
+              status: "FAILED",
+              stage: "uploading",
+              category: "unsupported_format",
+              error: "Unsupported format (." + (ext || "unknown") + ").",
+            }]);
+          });
+          return;
+        }
+        if (file.size > 50 * 1024 * 1024) {
+          setAttachments(function (prev) {
+            return prev.concat([{
+              tempId: tempId,
+              rawFile: file,
+              filename: file.name,
+              size: file.size,
+              doc_type: ext || "file",
+              is_image: Boolean(isImg),
+              previewUrl: null,
+              status: "FAILED",
+              stage: "uploading",
+              category: "oversized_file",
+              error: "File exceeds the 50 MB size limit.",
+            }]);
+          });
+          return;
+        }
         var previewUrl = isImg ? URL.createObjectURL(file) : null;
         setAttachments(function (prev) {
           return prev.concat([{
@@ -396,11 +457,24 @@ export default function AtlasHomeScreen(props) {
     setInputHeight(nextHeight);
   }
 
-  function handleSend(e) {
+  function handleSend(e, overridePrompt) {
     if (e && typeof e.preventDefault === "function") {
       e.preventDefault();
     }
-    var trimmed = String(query || "").trim();
+    var trimmed = String(overridePrompt != null ? overridePrompt : (query || "")).trim();
+    var hasInFlight = attachments.some(function (a) {
+      return a.status === "UPLOADING" || a.status === "EXTRACTING" || a.status === "INDEXING" || a.status === "STORING";
+    });
+    var hasFailed = attachments.some(function (a) { return a.status === "FAILED"; });
+    if (hasFailed) {
+      setAttachmentNotice("Please retry or remove the failed attachment before sending.");
+      return;
+    }
+    if (hasInFlight) {
+      pendingSendRef.current = trimmed || "__ATT_ONLY__";
+      setAttachmentNotice("Waiting for attachment to finish processing…");
+      return;
+    }
     var readyAttachments = attachments.filter(function (a) { return a.status === "READY"; });
     if (!trimmed && readyAttachments.length === 0) {
       if (!currentUser && typeof onLogIn === "function") {
@@ -410,7 +484,8 @@ export default function AtlasHomeScreen(props) {
       }
       return;
     }
-    var finalPrompt = trimmed || ("Analyze attached " + readyAttachments.map(function (a) { return a.filename; }).join(", "));
+    var effectivePrompt = trimmed === "__ATT_ONLY__" ? "" : trimmed;
+    var finalPrompt = effectivePrompt || ("Analyze attached " + readyAttachments.map(function (a) { return a.filename; }).join(", "));
     var cleanAttachments = readyAttachments.map(function (a) {
       return {
         document_id: a.id || a.document_id,
@@ -817,6 +892,11 @@ export default function AtlasHomeScreen(props) {
                   onRetry={retryAttachment}
                   onImageClick={setPreviewImage}
                 />
+                {attachmentNotice && (
+                  <div style={{ fontSize: 12, color: TOKENS.amber, paddingTop: 2 }}>
+                    {attachmentNotice}
+                  </div>
+                )}
               </div>
             )}
             <div

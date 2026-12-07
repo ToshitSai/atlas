@@ -94,7 +94,7 @@ def validate_response(
     # A response equal to a previous turn is almost always the old-buffer
     # regression; reject it rather than silently displaying stale content.
     # Exclude short fallbacks, greetings, and system messages to avoid false positives.
-    if len(text) > 40 and text in previous and normalize_question(question) not in previous:
+    if not citations and len(text) > 40 and text in previous and normalize_question(question) not in previous:
         if not text.startswith(("I'm Atlas", "Hello", "Here are", "I couldn't", "A sensible first step", "Understood")):
             raise ValueError("Model returned a stale previous response")
     return {

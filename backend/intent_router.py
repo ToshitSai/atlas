@@ -3506,6 +3506,7 @@ def _handle_intent_message_impl(
                             print(f"[RAG LLM ERROR] {exc}")
 
                     if not resp_text:
+                        is_what_is_this = any(p in message.lower() for p in ("what is this", "what is the file", "what is this readme", "explain this file", "summarize this"))
                         instruction_stopwords = {
                             "what", "where", "when", "which", "whose", "why", "how", "who", "whom",
                             "is", "are", "was", "were", "be", "been", "being", "does", "do", "did",
@@ -3513,7 +3514,8 @@ def _handle_intent_message_impl(
                             "document", "documents", "file", "files", "text", "page", "pages", "this", "that",
                             "compare", "comparison", "contrasting", "contrast", "difference", "differences",
                             "summarize", "summary", "overview", "describe", "description", "explain", "explanation",
-                            "tell", "give", "show", "list", "outline", "info", "information", "data"
+                            "tell", "give", "show", "list", "outline", "info", "information", "data",
+                            "confirm", "verify", "check", "number", "value", "exact", "mentioned", "listed"
                         }
                         # Document filenames / project identifiers that name the context container rather than the attribute queried
                         container_names = set()

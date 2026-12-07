@@ -417,36 +417,27 @@ class RAGService:
             current_attachments_prioritized = True
             active_ids_logged = list(validated_p1)
 
-        # Priority 2: Earlier Conversation Attachments
+        # Priority 2: Earlier Conversation Attachments (scoped to this conversation)
         if target_doc_ids is None and conversation_history:
-            q_lower = query.lower()
-            doc_reference_markers = (
-                "it", "this", "my resume", "the resume", "my cv", "the cv",
-                "the file", "the document", "the certificate", "the pdf",
-                "earlier", "previous", "above", "roles", "skills", "summary",
-                "which roles", "what jobs"
-            )
-            # Only trigger Priority 2 if the user's query actually refers to prior documents/context
-            is_referring = any(m in q_lower for m in doc_reference_markers)
-            if is_referring:
-                prev_ids = []
-                for turn in reversed(conversation_history):
-                    if isinstance(turn, dict):
-                        t_atts = turn.get("attachments") or []
-                        for tatt in t_atts:
-                            if isinstance(tatt, dict):
-                                taid = tatt.get("document_id") or tatt.get("id") or tatt.get("file_id")
-                                tafn = str(tatt.get("filename") or tatt.get("name") or "").lower()
-                                if taid and str(taid) in user_doc_by_id:
-                                    prev_ids.append(str(taid))
-                                elif tafn and tafn in user_doc_by_name:
-                                    prev_ids.append(str(user_doc_by_name[tafn]["id"]))
-                validated_p2 = [did for did in dict.fromkeys(prev_ids) if did in user_doc_by_id]
-                if validated_p2:
-                    target_doc_ids = validated_p2
-                    priority_tier = 2
-                    retrieval_method = "conversation_history_attachment"
-                    previous_context_reused = True
+            prev_ids = []
+            for turn in reversed(conversation_history):
+                if isinstance(turn, dict):
+                    t_atts = turn.get("attachments") or []
+                    for tatt in t_atts:
+                        if isinstance(tatt, dict):
+                            taid = tatt.get("document_id") or tatt.get("id") or tatt.get("file_id")
+                            tafn = str(tatt.get("filename") or tatt.get("name") or "").lower()
+                            if taid and str(taid) in user_doc_by_id:
+                                prev_ids.append(str(taid))
+                            elif tafn and tafn in user_doc_by_name:
+                                prev_ids.append(str(user_doc_by_name[tafn]["id"]))
+            validated_p2 = [did for did in dict.fromkeys(prev_ids) if did in user_doc_by_id]
+            if validated_p2:
+                target_doc_ids = validated_p2
+                priority_tier = 2
+                retrieval_method = "conversation_history_attachment"
+                previous_context_reused = True
+                active_ids_logged = list(validated_p2)
 
         # Opt-in retrieval only: do not scan persistent knowledge base unless
         # explicitly requested via rag_mode="knowledge_base" and allowed by config.

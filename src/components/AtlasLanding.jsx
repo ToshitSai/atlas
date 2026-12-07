@@ -162,6 +162,8 @@ export default function AtlasLanding({
     setModelMenuOpen(false);
   };
   const [attachments, setAttachments] = useState([]);
+  const [attachmentNotice, setAttachmentNotice] = useState('');
+  const pendingSendRef = useRef(null);
   const [isDragging, setIsDragging] = useState(false);
   const [previewImage, setPreviewImage] = useState(null);
   const modeMenuRef = useRef(null);
@@ -440,9 +442,36 @@ export default function AtlasLanding({
     setAttachments((prev) => prev.filter((a) => a.tempId !== tempId));
   };
 
-  const handleSend = (text) => {
+  useEffect(() => {
+    if (!pendingSendRef.current) return;
+    const hasInFlight = attachments.some((a) => ['UPLOADING', 'EXTRACTING', 'INDEXING', 'STORING'].includes(a.status));
+    if (hasInFlight) return;
+    const hasFailed = attachments.some((a) => a.status === 'FAILED');
+    if (hasFailed) {
+      pendingSendRef.current = null;
+      setAttachmentNotice('Please retry or remove the failed attachment before sending.');
+      return;
+    }
+    const queued = pendingSendRef.current;
+    pendingSendRef.current = null;
+    setAttachmentNotice('');
+    handleSend(queued === '__ATT_ONLY__' ? '' : queued, true);
+  }, [attachments]);
+
+  const handleSend = (text, fromQueue = false) => {
     if (isPending) return;
-    const prompt = (text || inputText).trim();
+    const prompt = (fromQueue ? (text || '') : (text || inputText)).trim();
+    const hasInFlight = attachments.some((a) => ['UPLOADING', 'EXTRACTING', 'INDEXING', 'STORING'].includes(a.status));
+    const hasFailed = attachments.some((a) => a.status === 'FAILED');
+    if (hasFailed) {
+      setAttachmentNotice('Please retry or remove the failed attachment before sending.');
+      return;
+    }
+    if (hasInFlight) {
+      pendingSendRef.current = prompt || '__ATT_ONLY__';
+      setAttachmentNotice('Waiting for attachment to finish processing…');
+      return;
+    }
     const readyAttachments = attachments.filter((a) => a.status === 'READY');
     if (!prompt && readyAttachments.length === 0) return;
 
@@ -747,12 +776,19 @@ export default function AtlasLanding({
 
             {/* Modern Attachment Area with Thumbnails */}
             {attachments.length > 0 && (
-              <AttachmentArea
-                attachments={attachments}
-                onRemove={removeAttachment}
-                onRetry={retryAttachment}
-                onImageClick={setPreviewImage}
-              />
+              <>
+                <AttachmentArea
+                  attachments={attachments}
+                  onRemove={removeAttachment}
+                  onRetry={retryAttachment}
+                  onImageClick={setPreviewImage}
+                />
+                {attachmentNotice && (
+                  <div style={{ width: '100%', fontSize: '12px', color: TOKENS.amber, paddingBottom: '2px' }}>
+                    {attachmentNotice}
+                  </div>
+                )}
+              </>
             )}
 
             {/* Input Textarea */}
