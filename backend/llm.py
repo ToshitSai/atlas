@@ -10,7 +10,7 @@ import urllib.request
 import urllib.error
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as FuturesTimeoutError
-from typing import Dict, Any, Optional, List, Callable
+from typing import Dict, Any, Optional, List, Callable, Tuple
 import backend.config  # Auto-loads .env into os.environ
 
 # Per-provider socket timeout. ``LLM_TIMEOUT_SECONDS`` is the production name;

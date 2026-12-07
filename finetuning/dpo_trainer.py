@@ -132,23 +132,26 @@ def train_dpo(cfg: DpoConfig) -> Dict[str, Any]:
             target_modules="all-linear",
         )
 
-    trl_args = TrlDPOConfig(
-        output_dir=cfg.output_dir,
-        beta=cfg.beta,
-        num_train_epochs=cfg.epochs,
-        learning_rate=cfg.learning_rate,
-        per_device_train_batch_size=cfg.per_device_batch_size,
-        gradient_accumulation_steps=cfg.gradient_accumulation_steps,
-        max_length=cfg.max_length,
-        max_prompt_length=cfg.max_prompt_length,
-        logging_steps=5,
-        save_strategy="epoch",
-        seed=cfg.seed,
-        bf16=torch.cuda.is_bf16_supported(),
-        fp16=not torch.cuda.is_bf16_supported(),
-        report_to=[],
-        max_steps=cfg.max_steps if cfg.max_steps is not None else -1,
-    )
+    import inspect
+    trl_kwargs: Dict[str, Any] = {
+        "output_dir": cfg.output_dir,
+        "beta": cfg.beta,
+        "num_train_epochs": cfg.epochs,
+        "learning_rate": cfg.learning_rate,
+        "per_device_train_batch_size": cfg.per_device_batch_size,
+        "gradient_accumulation_steps": cfg.gradient_accumulation_steps,
+        "max_length": cfg.max_length,
+        "max_prompt_length": cfg.max_prompt_length,
+        "logging_steps": 5,
+        "save_strategy": "epoch",
+        "seed": cfg.seed,
+        "bf16": torch.cuda.is_bf16_supported(),
+        "fp16": not torch.cuda.is_bf16_supported(),
+        "report_to": [],
+        "max_steps": cfg.max_steps if cfg.max_steps is not None else -1,
+    }
+    valid_params = set(inspect.signature(TrlDPOConfig.__init__).parameters.keys())
+    trl_args = TrlDPOConfig(**{k: v for k, v in trl_kwargs.items() if k in valid_params})
 
     ds = Dataset.from_list(pairs)
     trainer = DPOTrainer(
