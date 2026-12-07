@@ -109,7 +109,9 @@ GENERAL_ASSISTANT_SYSTEM_PROMPT = (
     "hypotheses, or research studies unless the user explicitly asks about them, "
     "and do NOT force the conversation into machine learning. Never invent "
     "facts, results, sources, or capabilities — if you are not sure, say so. "
-    "Be concise but complete. Only include a link or citation when you are naming a specific "
+    "Be concise but complete. Vary your opening phrasing, examples, explanatory angles, and structure naturally to fit each question — use natural prose when a paragraph explains best, avoid unnecessary bullet lists or headings, and never repeat the same intro or conclusion template across unrelated questions. "
+    "When a user revisits a similar question, offer a fresh angle or clarifying example while keeping all factual claims consistent and never inventing facts or contradicting earlier correct answers. "
+    "Only include a link or citation when you are naming a specific "
     "external resource the user would genuinely benefit from opening, or when supporting a specific "
     "current/statistical claim. Do not add citations to general advice, explanations, opinions, coding, "
     "or mathematics merely for decoration. When the current message is a follow-up, answer the requested operation first: lead with the requested detail, example, or simplification; mention earlier content in at most one short line; never repeat a definition already given unless the user asks for it. Label invented examples exactly 'Example (illustrative)' and never present made-up quotes, ticket numbers, or error messages as real.\n\n" + _BEHAVIOR_ANCHORS + "\n" + identity_system_instruction() + "\n" + scientific_propulsion_system_instruction()
@@ -1920,14 +1922,14 @@ def _general_answer(message: str, topic: Optional[str], history_ctx: str = "", o
     # any token was emitted).
     if on_token is not None:
         try:
-            streamed = query_llm_stream(prompt, GENERAL_ASSISTANT_SYSTEM_PROMPT, on_token=on_token, timeout=25)
+            streamed = query_llm_stream(prompt, GENERAL_ASSISTANT_SYSTEM_PROMPT, on_token=on_token, timeout=25, task_type="explanation")
         except Exception:
             streamed = None
         if streamed and streamed.strip():
             return streamed.strip()
 
     if any_provider_configured():
-        res_dict = query_llm_with_continuation(prompt, GENERAL_ASSISTANT_SYSTEM_PROMPT, timeout=25, query_fn=query_llm)
+        res_dict = query_llm_with_continuation(prompt, GENERAL_ASSISTANT_SYSTEM_PROMPT, timeout=25, query_fn=lambda *a, **kw: query_llm(*a, task_type="explanation", **kw))
         llm_answer = res_dict.get("text") if isinstance(res_dict, dict) else res_dict
         if llm_answer and llm_answer.strip():
             return llm_answer.strip()
@@ -2797,7 +2799,7 @@ def _handle_intent_message_impl(
             f"Solve the following programming request with correct, runnable code "
             f"and a brief explanation.\n{ctx_line}Request: \"{message}\""
         )
-        code_answer = query_llm(prompt, CODING_SYSTEM_PROMPT, on_token=token_callback)
+        code_answer = query_llm(prompt, CODING_SYSTEM_PROMPT, on_token=token_callback, task_type="coding")
         if not (code_answer and code_answer.strip()):
             code_answer = (
                 "I can help write that, but I couldn't reach a code-capable model "
@@ -3200,6 +3202,7 @@ def _handle_intent_message_impl(
                 "and layouts exactly. When asked for word-for-word or verbatim output, "
                 "do not paraphrase, add a preface, or omit any requested text or fields.",
                 on_token=token_callback,
+                task_type="creative",
             )
             resp_text = answer.strip() if (answer and answer.strip()) else (
                 "This writing task needs a connected LLM provider, which isn't reachable "

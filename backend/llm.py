@@ -7,6 +7,7 @@ import threading
 import contextvars
 import urllib.parse
 import urllib.request
+import urllib.error
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Dict, Any, Optional, List, Callable
@@ -95,6 +96,200 @@ DEFAULT_REQUEST_BUDGET = _DEFAULT_BUDGET
 # once it is exhausted. Threads in one serverless request share one thread.
 _REQUEST_STATE = threading.local()
 
+# --------------------------------------------------------------------------- #
+# Validated environment-based & task-aware generation configuration (Gen-4.3)
+# --------------------------------------------------------------------------- #
+def _parse_env_float(name: str, default: float, lo: float, hi: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        val = float(str(raw).strip())
+        if math.isnan(val) or math.isinf(val):
+            return default
+        return max(lo, min(hi, val))
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_env_int(name: str, default: int, lo: int, hi: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        val = int(float(str(raw).strip()))
+        return max(lo, min(hi, val))
+    except (TypeError, ValueError):
+        return default
+
+
+_TASK_GENERATION_PROFILES: Dict[str, Dict[str, Any]] = {
+    "general": {"temperature": 0.75, "top_p": 0.90, "top_k": 40, "repeat_penalty": 1.05},
+    "chat": {"temperature": 0.75, "top_p": 0.90, "top_k": 40, "repeat_penalty": 1.05},
+    "explanation": {"temperature": 0.70, "top_p": 0.90, "top_k": 40, "repeat_penalty": 1.05},
+    "research": {"temperature": 0.70, "top_p": 0.90, "top_k": 40, "repeat_penalty": 1.05},
+    "analysis": {"temperature": 0.70, "top_p": 0.90, "top_k": 40, "repeat_penalty": 1.05},
+    "deep_research": {"temperature": 0.70, "top_p": 0.90, "top_k": 40, "repeat_penalty": 1.05},
+    "planning": {"temperature": 0.70, "top_p": 0.90, "top_k": 40, "repeat_penalty": 1.05},
+    "summarization": {"temperature": 0.70, "top_p": 0.90, "top_k": 40, "repeat_penalty": 1.05},
+    "creative": {"temperature": 0.90, "top_p": 0.95, "top_k": 50, "repeat_penalty": 1.08},
+    "writing": {"temperature": 0.90, "top_p": 0.95, "top_k": 50, "repeat_penalty": 1.08},
+    "coding": {"temperature": 0.25, "top_p": 0.85, "top_k": 25, "repeat_penalty": 1.03},
+    "debugging": {"temperature": 0.25, "top_p": 0.85, "top_k": 25, "repeat_penalty": 1.03},
+    "data_analysis": {"temperature": 0.25, "top_p": 0.85, "top_k": 25, "repeat_penalty": 1.03},
+    "mathematics": {"temperature": 0.20, "top_p": 0.85, "top_k": 20, "repeat_penalty": 1.02},
+    "math": {"temperature": 0.20, "top_p": 0.85, "top_k": 20, "repeat_penalty": 1.02},
+    "factual": {"temperature": 0.25, "top_p": 0.85, "top_k": 25, "repeat_penalty": 1.03},
+    "document_analysis": {"temperature": 0.25, "top_p": 0.85, "top_k": 25, "repeat_penalty": 1.03},
+    "multimodal": {"temperature": 0.25, "top_p": 0.85, "top_k": 25, "repeat_penalty": 1.03},
+    "entity": {"temperature": 0.25, "top_p": 0.85, "top_k": 25, "repeat_penalty": 1.03},
+}
+
+_generation_task: contextvars.ContextVar = contextvars.ContextVar("llm_generation_task", default="general")
+_generation_overrides: contextvars.ContextVar = contextvars.ContextVar("llm_generation_overrides", default=None)
+_LOCAL_CAPABILITIES_CACHE: Dict[str, Tuple[float, Optional[set]]] = {}
+_LOCAL_CAPABILITIES_LOCK = threading.Lock()
+
+
+def set_generation_task(task_type: Optional[str]) -> None:
+    norm = str(task_type or "general").strip().lower()
+    _generation_task.set(norm if norm in _TASK_GENERATION_PROFILES else "general")
+
+
+def clear_generation_task() -> None:
+    _generation_task.set("general")
+
+
+def set_generation_overrides(overrides: Optional[Dict[str, Any]]) -> None:
+    _generation_overrides.set(dict(overrides) if overrides else None)
+
+
+def clear_generation_overrides() -> None:
+    _generation_overrides.set(None)
+
+
+def get_local_env_generation_defaults() -> Dict[str, Any]:
+    """Read validated LOCAL_LLM_* generation defaults from environment."""
+    return {
+        "temperature": _parse_env_float("LOCAL_LLM_TEMPERATURE", 0.75, 0.0, 2.0),
+        "top_p": _parse_env_float("LOCAL_LLM_TOP_P", 0.90, 0.05, 1.0),
+        "top_k": _parse_env_int("LOCAL_LLM_TOP_K", 40, 1, 200),
+        "repeat_penalty": _parse_env_float("LOCAL_LLM_REPEAT_PENALTY", 1.05, 1.0, 2.0),
+    }
+
+
+def resolve_generation_config(
+    task_type: Optional[str] = None,
+    temperature: Optional[float] = None,
+    top_p: Optional[float] = None,
+    top_k: Optional[int] = None,
+    repeat_penalty: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Resolve validated, task-aware sampling config without any fixed seed."""
+    effective_task = str(task_type or _generation_task.get() or "general").strip().lower()
+    if effective_task not in _TASK_GENERATION_PROFILES:
+        effective_task = "general"
+
+    if effective_task in ("general", "chat"):
+        cfg = get_local_env_generation_defaults()
+    else:
+        cfg = dict(_TASK_GENERATION_PROFILES[effective_task])
+
+    ctx_ov = _generation_overrides.get() or {}
+    merged = {
+        "task_type": effective_task,
+        "temperature": temperature if temperature is not None else ctx_ov.get("temperature", cfg["temperature"]),
+        "top_p": top_p if top_p is not None else ctx_ov.get("top_p", cfg["top_p"]),
+        "top_k": top_k if top_k is not None else ctx_ov.get("top_k", cfg["top_k"]),
+        "repeat_penalty": repeat_penalty if repeat_penalty is not None else ctx_ov.get("repeat_penalty", cfg["repeat_penalty"]),
+    }
+    try:
+        t = float(merged["temperature"])
+        merged["temperature"] = max(0.0, min(2.0, t if not (math.isnan(t) or math.isinf(t)) else cfg["temperature"]))
+    except (TypeError, ValueError):
+        merged["temperature"] = cfg["temperature"]
+    try:
+        p = float(merged["top_p"])
+        merged["top_p"] = max(0.05, min(1.0, p if not (math.isnan(p) or math.isinf(p)) else cfg["top_p"]))
+    except (TypeError, ValueError):
+        merged["top_p"] = cfg["top_p"]
+    try:
+        k = int(float(merged["top_k"]))
+        merged["top_k"] = max(1, min(200, k))
+    except (TypeError, ValueError):
+        merged["top_k"] = cfg["top_k"]
+    try:
+        rp = float(merged["repeat_penalty"])
+        merged["repeat_penalty"] = max(1.0, min(2.0, rp if not (math.isnan(rp) or math.isinf(rp)) else cfg["repeat_penalty"]))
+    except (TypeError, ValueError):
+        merged["repeat_penalty"] = cfg["repeat_penalty"]
+    return merged
+
+
+def _get_local_supported_params(base: str, headers: Dict[str, str]) -> Optional[set]:
+    """Probe /v1/models or /health for advertised supported_parameters (cached 60s)."""
+    now = time.monotonic()
+    with _LOCAL_CAPABILITIES_LOCK:
+        cached = _LOCAL_CAPABILITIES_CACHE.get(base)
+        if cached and now - cached[0] < 60.0:
+            return cached[1]
+
+    supported: Optional[set] = None
+    for path in ("/health", "/v1/models"):
+        try:
+            req = urllib.request.Request(f"{base}{path}", headers=headers)
+            with urllib.request.urlopen(req, timeout=1.5) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            params = data.get("supported_parameters")
+            if isinstance(params, list) and params:
+                supported = {str(p).strip().lower() for p in params}
+                break
+            for item in (data.get("data") or []):
+                if isinstance(item, dict) and isinstance(item.get("supported_parameters"), list):
+                    supported = {str(p).strip().lower() for p in item["supported_parameters"]}
+                    break
+            if supported is not None:
+                break
+        except Exception:
+            continue
+
+    with _LOCAL_CAPABILITIES_LOCK:
+        _LOCAL_CAPABILITIES_CACHE[base] = (now, supported)
+    return supported
+
+
+def _build_local_sampling_payload(
+    base: str,
+    headers: Dict[str, str],
+    model: str,
+    messages: List[Dict[str, Any]],
+    max_tokens: int,
+    stream: bool,
+    gen_cfg: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Build local server payload using only parameters supported by the server."""
+    payload: Dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "temperature": gen_cfg["temperature"],
+        "top_p": gen_cfg["top_p"],
+        "max_tokens": max_tokens,
+    }
+    if stream:
+        payload["stream"] = True
+    supported = _get_local_supported_params(base, headers)
+    if supported is not None:
+        if "top_k" in supported:
+            payload["top_k"] = gen_cfg["top_k"]
+        if "repetition_penalty" in supported:
+            payload["repetition_penalty"] = gen_cfg["repeat_penalty"]
+        elif "repeat_penalty" in supported:
+            payload["repeat_penalty"] = gen_cfg["repeat_penalty"]
+    elif os.environ.get("LOCAL_LLM_SEND_EXTENDED_SAMPLING", "").strip().lower() in ("1", "true", "yes"):
+        payload["top_k"] = gen_cfg["top_k"]
+        payload["repetition_penalty"] = gen_cfg["repeat_penalty"]
+    return payload
+
 
 def set_llm_budget(seconds: float) -> None:
     """Start a hard overall budget for LLM calls on this thread (in seconds)."""
@@ -136,10 +331,12 @@ def call_openai_api(prompt: str, system_prompt: Optional[str] = None, timeout: i
 
         effective_max_tokens = max_tokens or int(os.environ.get("OPENAI_MAX_TOKENS", "4096"))
 
+        gen_cfg = resolve_generation_config()
         payload = {
             "model": model,
             "messages": messages,
-            "temperature": 0.2,
+            "temperature": gen_cfg["temperature"],
+            "top_p": gen_cfg["top_p"],
             "max_tokens": effective_max_tokens,
         }
 
@@ -202,13 +399,16 @@ def call_gemini_api(prompt: str, system_prompt: Optional[str] = None, timeout: i
 
     full_text = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
     effective_max_tokens = max_tokens or int(os.environ.get("GEMINI_MAX_TOKENS", "8192"))
+    gen_cfg = resolve_generation_config()
     payload = {
         "contents": [
             {"role": "user", "parts": [{"text": full_text}]}
         ],
         "generationConfig": {
             "maxOutputTokens": effective_max_tokens,
-            "temperature": 0.2
+            "temperature": gen_cfg["temperature"],
+            "topP": gen_cfg["top_p"],
+            "topK": gen_cfg["top_k"],
         }
     }
     headers = {"Content-Type": "application/json"}
@@ -276,9 +476,11 @@ def call_anthropic_api(prompt: str, system_prompt: Optional[str] = None, timeout
         model = (os.environ.get("ANTHROPIC_MODEL") or "").strip() or "claude-sonnet-4-6"
         effective_max_tokens = max_tokens or int(os.environ.get("ANTHROPIC_MAX_TOKENS", "4096"))
 
+        gen_cfg = resolve_generation_config()
         payload = {
             "model": model,
             "max_tokens": effective_max_tokens,
+            "temperature": min(1.0, gen_cfg["temperature"]),
             "messages": [{"role": "user", "content": prompt}]
         }
         if system_prompt:
@@ -334,10 +536,12 @@ def call_mistral_api(prompt: str, system_prompt: Optional[str] = None, timeout: 
         model = (os.environ.get("MISTRAL_MODEL") or "").strip() or "mistral-small-latest"
         effective_max_tokens = max_tokens or int(os.environ.get("MISTRAL_MAX_TOKENS", "4096"))
 
+        gen_cfg = resolve_generation_config()
         payload = {
             "model": model,
             "max_tokens": effective_max_tokens,
-            "temperature": float(os.environ.get("MISTRAL_TEMPERATURE", "0.1")),
+            "temperature": _parse_env_float("MISTRAL_TEMPERATURE", gen_cfg["temperature"], 0.0, 1.5) if os.environ.get("MISTRAL_TEMPERATURE") else gen_cfg["temperature"],
+            "top_p": gen_cfg["top_p"],
             "messages": messages
         }
 
@@ -461,10 +665,11 @@ def call_local_api(prompt: str, system_prompt: Optional[str] = None, timeout: in
         return None
     model = _resolve_local_model_id()
     messages = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + [{"role": "user", "content": prompt}]
-    payload = {"model": model, "messages": messages, "temperature": 0.2, "max_tokens": max_tokens or 4096}
     headers = {"Content-Type": "application/json"}
     if os.environ.get("LOCAL_LLM_API_KEY"):
         headers["Authorization"] = f"Bearer {os.environ['LOCAL_LLM_API_KEY']}"
+    gen_cfg = resolve_generation_config()
+    payload = _build_local_sampling_payload(base, headers, model, messages, max_tokens or 4096, False, gen_cfg)
     started = time.monotonic()
     try:
         req = urllib.request.Request(f"{base}/v1/chat/completions", data=json.dumps(payload).encode(), headers=headers)
@@ -472,8 +677,24 @@ def call_local_api(prompt: str, system_prompt: Optional[str] = None, timeout: in
             body = json.loads(response.read().decode())
         text = _strip_think_tags(body["choices"][0]["message"]["content"])
         if return_details:
-            return {"text": text, "finish_reason": body["choices"][0].get("finish_reason", "stop"), "provider": "local", "model": model, "generation_time": round(time.monotonic()-started, 2)}
+            return {"text": text, "finish_reason": body["choices"][0].get("finish_reason", "stop"), "provider": "local", "model": model, "generation_time": round(time.monotonic()-started, 2), "generation_config": gen_cfg}
         return text
+    except urllib.error.HTTPError as http_exc:
+        if http_exc.code in (400, 422) and ("top_k" in payload or "repetition_penalty" in payload or "repeat_penalty" in payload):
+            minimal_payload = {"model": model, "messages": messages, "temperature": gen_cfg["temperature"], "top_p": gen_cfg["top_p"], "max_tokens": max_tokens or 4096}
+            try:
+                req2 = urllib.request.Request(f"{base}/v1/chat/completions", data=json.dumps(minimal_payload).encode(), headers=headers)
+                with urllib.request.urlopen(req2, timeout=timeout) as response:
+                    body = json.loads(response.read().decode())
+                text = _strip_think_tags(body["choices"][0]["message"]["content"])
+                if return_details:
+                    return {"text": text, "finish_reason": body["choices"][0].get("finish_reason", "stop"), "provider": "local", "model": model, "generation_time": round(time.monotonic()-started, 2), "generation_config": gen_cfg}
+                return text
+            except Exception as retry_exc:
+                print(f"[LLM Client Warning] local model unreachable ({type(retry_exc).__name__}) after {time.monotonic()-started:.2f}s")
+                return None
+        print(f"[LLM Client Warning] local model unreachable ({type(http_exc).__name__}) after {time.monotonic()-started:.2f}s")
+        return None
     except Exception as exc:
         print(f"[LLM Client Warning] local model unreachable ({type(exc).__name__}) after {time.monotonic()-started:.2f}s")
         return None
@@ -591,10 +812,12 @@ def stream_openai_api(prompt: str, system_prompt: Optional[str] = None, timeout:
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
+        gen_cfg = resolve_generation_config()
         payload = {
             "model": model,
             "messages": messages,
-            "temperature": 0.2,
+            "temperature": gen_cfg["temperature"],
+            "top_p": gen_cfg["top_p"],
             "max_tokens": max_tokens or int(os.environ.get("OPENAI_MAX_TOKENS", "4096")),
             "stream": True,
         }
@@ -629,10 +852,12 @@ def stream_mistral_api(prompt: str, system_prompt: Optional[str] = None, timeout
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
+        gen_cfg = resolve_generation_config()
         payload = {
             "model": model,
             "max_tokens": max_tokens or int(os.environ.get("MISTRAL_MAX_TOKENS", "4096")),
-            "temperature": float(os.environ.get("MISTRAL_TEMPERATURE", "0.1")),
+            "temperature": _parse_env_float("MISTRAL_TEMPERATURE", gen_cfg["temperature"], 0.0, 1.5) if os.environ.get("MISTRAL_TEMPERATURE") else gen_cfg["temperature"],
+            "top_p": gen_cfg["top_p"],
             "messages": messages,
             "stream": True,
         }
@@ -666,10 +891,11 @@ def stream_local_api(prompt: str, system_prompt: Optional[str] = None, timeout: 
         return None
     model = _resolve_local_model_id()
     messages = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + [{"role": "user", "content": prompt}]
-    payload = {"model": model, "messages": messages, "temperature": 0.2, "max_tokens": max_tokens or 4096, "stream": True}
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
     if os.environ.get("LOCAL_LLM_API_KEY"):
         headers["Authorization"] = f"Bearer {os.environ['LOCAL_LLM_API_KEY']}"
+    gen_cfg = resolve_generation_config()
+    payload = _build_local_sampling_payload(base, headers, model, messages, max_tokens or 4096, True, gen_cfg)
     chunks: List[str] = []
     think_filter = _ThinkTagStreamFilter()
     try:
@@ -710,9 +936,11 @@ def stream_anthropic_api(prompt: str, system_prompt: Optional[str] = None, timeo
     try:
         url = "https://api.anthropic.com/v1/messages"
         headers = {"Content-Type": "application/json", "x-api-key": api_key, "anthropic-version": "2023-06-01"}
+        gen_cfg = resolve_generation_config()
         payload = {
             "model": model,
             "max_tokens": max_tokens or int(os.environ.get("ANTHROPIC_MAX_TOKENS", "4096")),
+            "temperature": min(1.0, gen_cfg["temperature"]),
             "messages": [{"role": "user", "content": prompt}],
             "stream": True,
         }
@@ -878,7 +1106,8 @@ def _stream_openai(prompt: str, system_prompt: Optional[str], on_token: Callable
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
     messages.append({"role": "user", "content": prompt})
-    payload = {"model": model, "messages": messages, "temperature": 0.2, "max_tokens": max_tokens or 4096, "stream": True}
+    gen_cfg = resolve_generation_config()
+    payload = {"model": model, "messages": messages, "temperature": gen_cfg["temperature"], "top_p": gen_cfg["top_p"], "max_tokens": max_tokens or 4096, "stream": True}
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
     collected = []
     try:
@@ -915,11 +1144,14 @@ def _stream_gemini(prompt: str, system_prompt: Optional[str], on_token: Callable
     if not api_key:
         return None
     full_text = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
+    gen_cfg = resolve_generation_config()
     payload = {
         "contents": [{"role": "user", "parts": [{"text": full_text}]}],
         "generationConfig": {
             "maxOutputTokens": max_tokens or int(os.environ.get("GEMINI_MAX_TOKENS", "8192")),
-            "temperature": 0.2
+            "temperature": gen_cfg["temperature"],
+            "topP": gen_cfg["top_p"],
+            "topK": gen_cfg["top_k"],
         }
     }
     headers = {"Content-Type": "application/json"}
@@ -967,7 +1199,8 @@ def _stream_anthropic(prompt: str, system_prompt: Optional[str], on_token: Calla
     model = (os.environ.get("ANTHROPIC_MODEL") or "").strip() or "claude-sonnet-4-6"
     url = "https://api.anthropic.com/v1/messages"
     headers = {"Content-Type": "application/json", "x-api-key": api_key, "anthropic-version": "2023-06-01"}
-    payload = {"model": model, "max_tokens": max_tokens or 4096, "messages": [{"role": "user", "content": prompt}], "stream": True}
+    gen_cfg = resolve_generation_config()
+    payload = {"model": model, "max_tokens": max_tokens or 4096, "temperature": min(1.0, gen_cfg["temperature"]), "messages": [{"role": "user", "content": prompt}], "stream": True}
     if system_prompt:
         payload["system"] = system_prompt
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
@@ -1028,10 +1261,43 @@ def query_llm_stream(
     max_tokens: Optional[int] = None,
     role: str = "main",
     provider: str = "auto",
+    task_type: Optional[str] = None,
+    temperature: Optional[float] = None,
+    top_p: Optional[float] = None,
+    top_k: Optional[int] = None,
+    repeat_penalty: Optional[float] = None,
 ) -> Optional[str]:
     """Stream LLM tokens in real-time to on_token callback, returning full text."""
     if not on_token:
-        return query_llm(prompt, system_prompt, provider=provider, role=role, timeout=timeout, max_tokens=max_tokens)
+        return query_llm(
+            prompt, system_prompt, provider=provider, role=role, timeout=timeout, max_tokens=max_tokens,
+            task_type=task_type, temperature=temperature, top_p=top_p, top_k=top_k, repeat_penalty=repeat_penalty,
+        )
+
+    tok_task = _generation_task.set(str(task_type).strip().lower()) if task_type else None
+    ov_dict = {k: v for k, v in (("temperature", temperature), ("top_p", top_p), ("top_k", top_k), ("repeat_penalty", repeat_penalty)) if v is not None}
+    tok_ov = _generation_overrides.set(ov_dict) if ov_dict else None
+    try:
+        return _query_llm_stream_impl(
+            prompt, system_prompt=system_prompt, on_token=on_token,
+            timeout=timeout, max_tokens=max_tokens, role=role, provider=provider,
+        )
+    finally:
+        if tok_ov is not None:
+            _generation_overrides.reset(tok_ov)
+        if tok_task is not None:
+            _generation_task.reset(tok_task)
+
+
+def _query_llm_stream_impl(
+    prompt: str,
+    system_prompt: Optional[str] = None,
+    on_token: Optional[Callable[[str], None]] = None,
+    timeout: int = _DEFAULT_TIMEOUT,
+    max_tokens: Optional[int] = None,
+    role: str = "main",
+    provider: str = "auto",
+) -> Optional[str]:
 
     default_cloud_order = ["openai", "gemini", "anthropic", "mistral"]
     explicit = (provider or "auto").lower()
@@ -1115,10 +1381,40 @@ def query_llm(
     max_tokens: Optional[int] = None,
     return_details: bool = False,
     on_token: Optional[Callable[[str], None]] = None,
+    task_type: Optional[str] = None,
+    temperature: Optional[float] = None,
+    top_p: Optional[float] = None,
+    top_k: Optional[int] = None,
+    repeat_penalty: Optional[float] = None,
 ) -> Any:
     """
     Unified multi-provider LLM caller supporting OpenAI, Gemini, Anthropic Claude, and Mistral.
     """
+    tok_task = _generation_task.set(str(task_type).strip().lower()) if task_type else None
+    ov_dict = {k: v for k, v in (("temperature", temperature), ("top_p", top_p), ("top_k", top_k), ("repeat_penalty", repeat_penalty)) if v is not None}
+    tok_ov = _generation_overrides.set(ov_dict) if ov_dict else None
+    try:
+        return _query_llm_impl(
+            prompt, system_prompt=system_prompt, provider=provider, role=role,
+            timeout=timeout, max_tokens=max_tokens, return_details=return_details, on_token=on_token,
+        )
+    finally:
+        if tok_ov is not None:
+            _generation_overrides.reset(tok_ov)
+        if tok_task is not None:
+            _generation_task.reset(tok_task)
+
+
+def _query_llm_impl(
+    prompt: str,
+    system_prompt: Optional[str] = None,
+    provider: str = "auto",
+    role: str = "main",
+    timeout: int = _DEFAULT_TIMEOUT,
+    max_tokens: Optional[int] = None,
+    return_details: bool = False,
+    on_token: Optional[Callable[[str], None]] = None,
+) -> Any:
     from datetime import datetime
     from zoneinfo import ZoneInfo
     try:
@@ -1211,8 +1507,11 @@ def query_llm(
                     record_provider_outcome(name, False, "budget_exhausted")
                     print(f"[LLM TIMING] preference budget exhausted after {time.monotonic() - start:.2f}s")
                     break
-                fut = _LLM_EXECUTOR.submit(_call_with_retries, fn, prompt, system_prompt,
-                                           socket_timeout, deadline, max_tokens, return_details)
+                fut = _LLM_EXECUTOR.submit(
+                    contextvars.copy_context().run,
+                    _call_with_retries, fn, prompt, system_prompt,
+                    socket_timeout, deadline, max_tokens, return_details,
+                )
                 try:
                     result = fut.result(timeout=max(0.05, remaining_now))
                 except FuturesTimeoutError:
@@ -1234,8 +1533,11 @@ def query_llm(
                 record_provider_outcome(name, False, "empty")
             return None
         futures = {
-            _LLM_EXECUTOR.submit(_call_with_retries, fn, prompt, system_prompt,
-                                 socket_timeout, deadline, max_tokens, return_details): fn.__name__
+            _LLM_EXECUTOR.submit(
+                contextvars.copy_context().run,
+                _call_with_retries, fn, prompt, system_prompt,
+                socket_timeout, deadline, max_tokens, return_details,
+            ): fn.__name__
             for fn in providers
         }
         try:
