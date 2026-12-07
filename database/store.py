@@ -1120,7 +1120,7 @@ class ResearchStore:
                 last_owner_exc = None
                 for attempt in range(3):
                     try:
-                        self.repo.get_or_create_user(uid, name=clean_name, email=norm_email)
+                        self.repo.get_or_create_user(uid, display_name=clean_name)
                         last_owner_exc = None
                         break
                     except Exception as e:
@@ -1208,8 +1208,7 @@ class ResearchStore:
                     try:
                         self.repo.get_or_create_user(
                             existing["id"],
-                            name=existing.get("displayName") or clean_name,
-                            email=norm_email,
+                            display_name=existing.get("displayName") or clean_name,
                         )
                     except Exception:
                         pass
@@ -1230,7 +1229,7 @@ class ResearchStore:
             self._kv_save_user_record(record)
             if self.repo is not None:
                 try:
-                    self.repo.get_or_create_user(uid, name=clean_name, email=norm_email)
+                    self.repo.get_or_create_user(uid, display_name=clean_name)
                 except Exception:
                     pass
             return self._public_user(record)
@@ -1250,7 +1249,7 @@ class ResearchStore:
             if self.repo is not None:
                 try:
                     self._kv_repo_execute(
-                        "UPDATE users SET name = %s WHERE external_id = %s",
+                        "UPDATE users SET display_name = %s WHERE external_id = %s",
                         (clean_name, user_id),
                     )
                 except Exception:
