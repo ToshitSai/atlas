@@ -1509,7 +1509,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
                 transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
                 className="atlas-prompt-dock absolute bottom-0 left-0 right-0 p-3 sm:p-4 bg-gradient-to-t from-[#121212] via-[#121212]/95 to-transparent z-20"
               >
-                <div className="max-w-xl mx-auto w-full">
+                <div className="max-w-[600px] mx-auto w-full">
                   <QuestionComposer
                     onSubmit={handleSendQuestion}
                     isPending={isPending}

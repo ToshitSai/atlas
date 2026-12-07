@@ -65,13 +65,18 @@ export default function QuestionComposer({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Auto-adjust textarea height dynamically
+  // Auto-adjust textarea height dynamically (keep compact 24px single-line height when empty)
   useEffect(() => {
     if (textareaRef.current) {
+      if (!text) {
+        textareaRef.current.style.height = '24px';
+        textareaRef.current.style.overflowY = 'hidden';
+        return;
+      }
       const mobile = window.matchMedia('(max-width: 640px)').matches;
-      const maxHeight = Math.min(window.innerHeight * 0.4, mobile ? 240 : 360);
-      textareaRef.current.style.height = 'auto';
-      const nextHeight = Math.min(textareaRef.current.scrollHeight, maxHeight);
+      const maxHeight = Math.min(window.innerHeight * 0.35, mobile ? 160 : 180);
+      textareaRef.current.style.height = '24px';
+      const nextHeight = Math.min(Math.max(textareaRef.current.scrollHeight, 24), maxHeight);
       textareaRef.current.style.height = `${nextHeight}px`;
       textareaRef.current.style.overflowY = textareaRef.current.scrollHeight > maxHeight ? 'auto' : 'hidden';
     }
@@ -604,7 +609,7 @@ export default function QuestionComposer({
             : isListening
             ? 'border-[var(--accent-yellow)]'
             : 'border-[var(--border-subtle)] focus-within:border-[var(--focus-ring)]'
-        } rounded-full px-3.5 py-1 flex items-center gap-2.5 shadow-[0_4px_20px_rgba(20,18,10,.06)] transition-all duration-300 ease-in-out min-h-[50px]`}
+        } rounded-full px-3.5 py-2 flex items-center gap-2.5 shadow-[0_4px_20px_rgba(20,18,10,.06)] transition-all duration-300 ease-in-out min-h-[48px]`}
       >
         {/* Left "+" Icon / Attachment Trigger */}
         <button
@@ -636,7 +641,7 @@ export default function QuestionComposer({
           rows={1}
           disabled={isPending}
           aria-label="Research question input"
-          className="flex-1 bg-transparent text-[15px] text-[var(--text-main)] placeholder-[var(--text-secondary)] focus:outline-none resize-none font-sans leading-relaxed min-h-[22px] py-1"
+          className="flex-1 bg-transparent text-[14.5px] text-[var(--text-main)] placeholder-[var(--text-secondary)] focus:outline-none resize-none font-sans leading-[24px] min-h-[24px] py-0"
         />
 
         {/* Right Action Stack */}
@@ -648,7 +653,7 @@ export default function QuestionComposer({
             disabled={isPending}
             aria-label={isListening ? 'Stop listening' : 'Start voice recognition'}
             title={isListening ? 'Stop listening' : 'Click to speak'}
-            className={`w-9 h-9 rounded-full flex items-center justify-center transition-all duration-300 shrink-0 ${
+            className={`w-8 h-8 rounded-full flex items-center justify-center transition-all duration-300 shrink-0 ${
               isListening
                 ? 'bg-[#F15A3A] text-white shadow-md ring-2 ring-[#F15A3A]/40 animate-pulse cursor-pointer'
                 : 'bg-[var(--surface-alt)] hover:bg-slate-200 text-[var(--text-main)] cursor-pointer'
@@ -672,7 +677,7 @@ export default function QuestionComposer({
             disabled={!isPending && !text.trim() && attachments.length === 0}
             aria-label={isPending ? 'Stop response' : 'Send question'}
             title={isPending ? 'Stop response' : 'Send question (Enter)'}
-            className="w-9.5 h-9.5 rounded-full bg-[var(--text-main)] hover:scale-105 text-[var(--bg-main)] flex items-center justify-center transition-all duration-200 shrink-0 cursor-pointer disabled:opacity-60"
+            className="w-8 h-8 rounded-full bg-[var(--text-main)] hover:scale-105 text-[var(--bg-main)] flex items-center justify-center transition-all duration-200 shrink-0 cursor-pointer disabled:opacity-60"
           >
             {isPending ? (
               <span className="w-3.5 h-3.5 rounded-sm bg-current" />
