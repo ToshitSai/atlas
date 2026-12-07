@@ -54,9 +54,23 @@ class CompletionRequest(BaseModel):
     messages: List[Dict[str, Any]]
     model: str = "local-qwen"
     max_tokens: Optional[int] = 512
-    temperature: Optional[float] = 0.2
-    top_p: Optional[float] = 0.9
+    temperature: Optional[float] = 0.75
+    top_p: Optional[float] = 0.90
+    top_k: Optional[int] = 40
+    repetition_penalty: Optional[float] = 1.05
+    repeat_penalty: Optional[float] = None
     stream: Optional[bool] = False
+
+
+SUPPORTED_GENERATION_PARAMETERS = [
+    "temperature",
+    "top_p",
+    "top_k",
+    "repetition_penalty",
+    "repeat_penalty",
+    "max_tokens",
+    "stream",
+]
 
 
 def resolve_model_path(model_identifier: str) -> str:
@@ -174,6 +188,7 @@ def health():
         "model": model_name_loaded,
         "adapter": adapter_path_loaded,
         "device": device_name,
+        "supported_parameters": SUPPORTED_GENERATION_PARAMETERS,
         **vram_stats,
     }
 
@@ -190,6 +205,7 @@ def list_models():
                 "owned_by": "atlas-local",
                 "root": model_name_loaded,
                 "adapter": adapter_path_loaded,
+                "supported_parameters": SUPPORTED_GENERATION_PARAMETERS,
             },
             {
                 "id": model_name_loaded,
@@ -230,8 +246,8 @@ def chat_completions(req: CompletionRequest):
 
     inputs = inputs.to(model.device)
     max_new = req.max_tokens or 512
-    temp = req.temperature if req.temperature is not None and req.temperature > 0 else None
-    do_sample = temp is not None and temp > 0.01
+    temp = req.temperature if req.temperature is not None else 0.75
+    do_sample = temp > 0.01
 
     gen_kwargs: Dict[str, Any] = {
         "max_new_tokens": max_new,
@@ -239,9 +255,15 @@ def chat_completions(req: CompletionRequest):
         "pad_token_id": tokenizer.pad_token_id or tokenizer.eos_token_id,
         "eos_token_id": tokenizer.eos_token_id,
     }
-    if do_sample and temp is not None:
-        gen_kwargs["temperature"] = temp
-        gen_kwargs["top_p"] = req.top_p or 0.9
+    if do_sample:
+        gen_kwargs["temperature"] = max(0.01, min(2.0, float(temp)))
+        top_p_val = req.top_p if req.top_p is not None else 0.90
+        gen_kwargs["top_p"] = max(0.05, min(1.0, float(top_p_val)))
+        if req.top_k is not None:
+            gen_kwargs["top_k"] = max(1, min(200, int(req.top_k)))
+    rep_pen = req.repetition_penalty if req.repetition_penalty is not None else req.repeat_penalty
+    if rep_pen is not None and float(rep_pen) > 1.0:
+        gen_kwargs["repetition_penalty"] = max(1.0, min(2.0, float(rep_pen)))
 
     # Handle streaming SSE response
     if req.stream:

@@ -844,6 +844,7 @@ def apply(decision: RoutingDecision) -> None:
     """
     try:
         llm_mod.begin_provider_outcomes()
+        llm_mod.set_generation_task(decision.task)
         if decision.requested_model:
             llm_mod.set_selected_provider("auto")
         if decision.provider_order:
@@ -886,6 +887,7 @@ def finalize(request_id: str, decision: RoutingDecision) -> Dict[str, Any]:
                 latencyMs=latency_ms)
     try:
         llm_mod.clear_provider_preference()
+        llm_mod.clear_generation_task()
         llm_mod.set_selected_provider("auto")
     except Exception:
         pass
