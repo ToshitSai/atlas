@@ -23,6 +23,7 @@ import urllib.request
 import urllib.error
 import urllib.parse
 import logging
+from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse, FileResponse, RedirectResponse
@@ -2089,6 +2090,20 @@ def delete_conversation_endpoint(conversation_id: str, request: Request):
     return {"deleted": True, "id": conversation_id}
 
 
+class RenameConversationRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=120)
+
+
+@app.patch("/api/conversations/{conversation_id}")
+def rename_conversation_endpoint(conversation_id: str, body: RenameConversationRequest, request: Request):
+    """Rename a conversation owned by the currently signed-in user."""
+    user = _require_authenticated_user(request)
+    renamed = store.rename_conversation(conversation_id, owner_id=user["id"], title=body.title)
+    if not renamed:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return renamed
+
+
 def _issue_session_cookies(response: Response, request: Request, sid: str) -> None:
     token = _session_token(sid, int(time.time()) + SESSION_MAX_AGE)
     is_secure = os.environ.get("VERCEL_ENV") == "production" or request.url.scheme == "https"
@@ -2363,27 +2378,8 @@ async def analyze_file(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@app.post("/api/files")
-@app.post("/api/documents")
-async def upload_rag_file(
-    file: UploadFile = File(...),
-    workflow: Optional[str] = Form(None),
-    request: Request = None
-):
-    """Store, parse, embed and index a document or image using Atlas Unified RAG Service."""
-    from backend.rag_service import service as rag_svc
-    name = file.filename or "document"
-    content = await _read_upload_limited(file, 50 * 1024 * 1024)
-    owner = getattr(request.state, "anon_id", "") if request else ""
-    if not owner or owner == "anonymous":
-        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
-
-    # Determine workflow: "knowledge_base" or "chat_attachment"
-    wf = workflow
-    if not wf and request:
-        wf = request.query_params.get("workflow")
-    wf = wf or "knowledge_base"
-
+def _ingest_rag_bytes(rag_svc, name: str, content: bytes, owner: str, wf: str):
+    """Ingest raw file bytes into Atlas Unified RAG Service and return uniform JSON/error responses."""
     try:
         doc_info = rag_svc.ingest_document(name, content, owner_session=owner, workflow=wf)
         return {
@@ -2415,6 +2411,90 @@ async def upload_rag_file(
             status_code=status_code,
             content={"detail": err_msg, "error": err_msg, "category": category, "stage": stage}
         )
+
+
+@app.post("/api/files/chunk")
+async def upload_rag_file_chunk(
+    chunk: UploadFile = File(...),
+    upload_id: str = Form(...),
+    chunk_index: int = Form(...),
+    request: Request = None,
+):
+    """Store one binary chunk (<= 3.5 MB) for serverless-safe 10 MB RAG uploads."""
+    owner = getattr(request.state, "anon_id", "") if request else ""
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
+    content = await _read_upload_limited(chunk, int(3.5 * 1024 * 1024))
+    try:
+        store.save_upload_chunk(upload_id=upload_id, owner_id=owner, chunk_index=chunk_index, data_bytes=content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "upload_id": upload_id, "chunk_index": chunk_index, "bytes": len(content)}
+
+
+class CompleteChunkedUploadRequest(BaseModel):
+    upload_id: str
+    filename: str
+    total_chunks: int = Field(..., ge=1, le=32)
+    workflow: Optional[str] = "knowledge_base"
+
+
+@app.post("/api/files/chunk/complete")
+def complete_rag_file_chunked(body: CompleteChunkedUploadRequest, request: Request):
+    """Reassemble uploaded chunks up to 10 MB and ingest into Atlas Unified RAG Service."""
+    from backend.rag_service import service as rag_svc
+    owner = getattr(request.state, "anon_id", "") if request else ""
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
+    try:
+        content = store.assemble_upload_chunks(
+            upload_id=body.upload_id,
+            owner_id=owner,
+            total_chunks=body.total_chunks,
+            max_bytes=10 * 1024 * 1024,
+        )
+    except ValueError as val_err:
+        err_msg = str(val_err)
+        is_oversize = "exceeds" in err_msg.lower() or "limit" in err_msg.lower()
+        return JSONResponse(
+            status_code=413 if is_oversize else 400,
+            content={"detail": err_msg, "error": err_msg, "category": "oversized_file" if is_oversize else "uploading_error", "stage": "uploading"},
+        )
+    wf = body.workflow or "knowledge_base"
+    try:
+        return _ingest_rag_bytes(rag_svc, body.filename or "document", content, owner, wf)
+    except Exception as exc:
+        exc_name = type(exc).__name__
+        exc_str = str(exc)
+        logger.error("[RAG CHUNKED UPLOAD ERROR] error_type=%s", exc_name)
+        if "database" in exc_str.lower() or "postgres" in exc_str.lower() or "connection" in exc_str.lower() or "psycopg" in exc_name.lower():
+            return JSONResponse(status_code=503, content={"detail": "Database connection unavailable for persistent document indexing.", "error": "Database connection unavailable for persistent document indexing.", "category": "database_unavailable", "stage": "indexing"})
+        return JSONResponse(status_code=500, content={"detail": f"Document processing failed ({exc_name}).", "error": f"Document processing failed ({exc_name}).", "category": "indexing_failed", "stage": "indexing"})
+
+
+@app.post("/api/files")
+@app.post("/api/documents")
+async def upload_rag_file(
+    file: UploadFile = File(...),
+    workflow: Optional[str] = Form(None),
+    request: Request = None
+):
+    """Store, parse, embed and index a document or image using Atlas Unified RAG Service."""
+    from backend.rag_service import service as rag_svc
+    name = file.filename or "document"
+    content = await _read_upload_limited(file, 50 * 1024 * 1024)
+    owner = getattr(request.state, "anon_id", "") if request else ""
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
+
+    # Determine workflow: "knowledge_base" or "chat_attachment"
+    wf = workflow
+    if not wf and request:
+        wf = request.query_params.get("workflow")
+    wf = wf or "knowledge_base"
+
+    try:
+        return _ingest_rag_bytes(rag_svc, name, content, owner, wf)
     except Exception as exc:
         exc_name = type(exc).__name__
         exc_str = str(exc)

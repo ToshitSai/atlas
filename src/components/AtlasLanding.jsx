@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import ProgressiveMarkdown from './ProgressiveMarkdown';
+import { CHAT_MODEL_OPTIONS, findChatModelOption } from '../utils/modelOptions';
 import AtlasLogo from './AtlasLogo';
 import { uploadRagDocument } from '../api';
 import { MAX_UPLOAD_FILE_BYTES, formatOversizedFileError, formatUploadError } from '../utils/uploadLimits';
@@ -93,12 +94,7 @@ const MODE_OPTIONS = [
   { id: 'fast', label: 'Fast', desc: 'Quick direct responses' },
 ];
 
-const MODEL_OPTIONS = [
-  { id: 'Atlas Research (Gen-4 Local)', label: 'Atlas Research Gen-4' },
-  { id: 'Atlas Large', label: 'Atlas Large' },
-  { id: 'Atlas Balanced', label: 'Atlas Balanced' },
-  { id: 'Atlas Fast', label: 'Atlas Fast' },
-];
+const MODEL_OPTIONS = CHAT_MODEL_OPTIONS;
 
 // ============================================================================
 // MAIN COMPONENT
@@ -529,7 +525,7 @@ export default function AtlasLanding({
           justifyContent: hasConversation ? 'flex-start' : 'center'
         }}
       >
-        {/* Top bar with model selector (matching AtlasHomeScreen) */}
+        {/* Top bar with sidebar toggle (when hidden) + model selector */}
         {hasConversation && (
           <div
             style={{
@@ -538,10 +534,34 @@ export default function AtlasLanding({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'flex-start',
+              gap: '8px',
               flexShrink: 0,
               zIndex: 15,
             }}
           >
+            {!sidebarOpen && typeof onToggleSidebar === 'function' && (
+              <button
+                type="button"
+                aria-label="Open sidebar"
+                title="Open sidebar"
+                onClick={onToggleSidebar}
+                className="hidden md:inline-flex items-center justify-center"
+                style={{
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: '9px',
+                  border: '1px solid var(--border-subtle, #E9E7E1)',
+                  backgroundColor: 'var(--surface, #FFFFFF)',
+                  color: 'var(--text-main, #0D0C0A)',
+                  cursor: 'pointer',
+                }}
+              >
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" stroke="currentColor" strokeWidth="1.4" />
+                  <path d="M5.75 2.5v11" stroke="currentColor" strokeWidth="1.4" />
+                </svg>
+              </button>
+            )}
             <div ref={modelMenuRef} style={{ position: 'relative' }}>
               <button
                 type="button"
@@ -564,7 +584,7 @@ export default function AtlasLanding({
                   transition: 'background-color 0.15s ease',
                 }}
               >
-                <span>{(MODEL_OPTIONS.find((m) => m.id === selectedModel) || MODEL_OPTIONS[0]).label}</span>
+                <span>{findChatModelOption(selectedModel).label}</span>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.65 }}>
                   <polyline points="6 9 12 15 18 9" />
                 </svg>
@@ -1072,7 +1092,7 @@ function ConversationThread({
 
           {/* ASSISTANT MESSAGE ROW */}
           <div className="atlas-assistant-message-row" style={{ display: 'flex', alignItems: 'flex-start', width: '100%' }}>
-            <div style={{ flex: 1, color: TOKENS.colors.body, fontSize: '15.5px', lineHeight: 1.7, minWidth: 0 }}>
+            <div className="atlas-assistant-prose" style={{ flex: 1, color: TOKENS.colors.body, minWidth: 0 }}>
               {/* OPERATIONAL ACTIVITY TIMELINE (Intelligent 3-Tier Routing) */}
               {(() => {
                 const isDeep = Boolean(turn.isDeepResearch || turn.mode === 'deep' || turn.activityTier === 'full');

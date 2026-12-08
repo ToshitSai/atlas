@@ -11,8 +11,11 @@ export default function HistoryView({
   onRetryLoad,
   onSelectHistoryItem,
   onDeleteHistoryItem,
+  onRenameHistoryItem,
 }) {
   const [query, setQuery] = useState('');
+  const [editingId, setEditingId] = useState(null);
+  const [titleDraft, setTitleDraft] = useState('');
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -98,6 +101,10 @@ export default function HistoryView({
           {filtered.map((item, idx) => {
             const id = item.conversationId || item.id;
             const isActive = activeConversationId && id === activeConversationId;
+            const displayTitle = typeof (item.title || item.question) === 'string'
+              ? (item.title || item.question)
+              : (item.title?.main || 'Research Session');
+            const isEditing = Boolean(id && editingId === id);
             return (
               <div
                 key={id || idx}
@@ -107,28 +114,80 @@ export default function HistoryView({
                     : 'bg-[var(--surface)] hover:bg-[var(--surface-hover)] border-[var(--border-subtle)]'
                 }`}
               >
-                <button
-                  type="button"
-                  onClick={() => onSelectHistoryItem?.(item)}
-                  className="flex-1 min-w-0 text-left space-y-1 cursor-pointer"
-                >
-                  <div className="flex items-center justify-between gap-2 text-xs font-sans">
-                    <span className="font-semibold text-[var(--text-main)] truncate">
-                      {typeof (item.title || item.question) === 'string'
-                        ? (item.title || item.question)
-                        : (item.title?.main || 'Research Session')}
-                    </span>
-                    <span className="text-[11px] font-normal text-[var(--text-muted)] shrink-0">
-                      {typeof item.timestamp === 'string' ? item.timestamp : 'Recent'}
-                    </span>
-                  </div>
-                  {item.summary && (
-                    <p className="text-xs text-[var(--text-secondary)] line-clamp-2 font-sans">
-                      {typeof item.summary === 'string' ? item.summary : JSON.stringify(item.summary)}
-                    </p>
-                  )}
-                </button>
-                {onDeleteHistoryItem && id && (
+                {isEditing ? (
+                  <form
+                    className="flex-1 flex items-center gap-2 min-w-0"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const next = titleDraft.trim();
+                      if (next && onRenameHistoryItem) onRenameHistoryItem(id, next);
+                      setEditingId(null);
+                    }}
+                  >
+                    <input
+                      type="text"
+                      value={titleDraft}
+                      autoFocus
+                      aria-label="Edit conversation title"
+                      onChange={(e) => setTitleDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') setEditingId(null);
+                      }}
+                      className="flex-1 min-w-0 rounded-lg border border-[var(--accent-amber)] bg-[var(--bg-main)] px-2.5 py-1 text-xs text-[var(--text-main)] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="px-2.5 py-1 rounded-lg bg-[var(--text-main)] text-[var(--bg-main)] text-xs font-medium cursor-pointer"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingId(null)}
+                      className="px-2 py-1 rounded-lg border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onSelectHistoryItem?.(item)}
+                    className="flex-1 min-w-0 text-left space-y-1 cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs font-sans">
+                      <span className="font-semibold text-[var(--text-main)] truncate">
+                        {displayTitle}
+                      </span>
+                      <span className="text-[11px] font-normal text-[var(--text-muted)] shrink-0">
+                        {typeof item.timestamp === 'string' ? item.timestamp : 'Recent'}
+                      </span>
+                    </div>
+                    {item.summary && (
+                      <p className="text-xs text-[var(--text-secondary)] line-clamp-2 font-sans">
+                        {typeof item.summary === 'string' ? item.summary : JSON.stringify(item.summary)}
+                      </p>
+                    )}
+                  </button>
+                )}
+                {!isEditing && onRenameHistoryItem && id && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingId(id);
+                      setTitleDraft(displayTitle);
+                    }}
+                    aria-label="Rename conversation"
+                    title="Rename conversation"
+                    className="opacity-70 group-hover:opacity-100 p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--surface-alt)] transition-colors cursor-pointer shrink-0"
+                  >
+                    <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                      <path d="M12 20h9" />
+                      <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
+                    </svg>
+                  </button>
+                )}
+                {!isEditing && onDeleteHistoryItem && id && (
                   <button
                     type="button"
                     onClick={() => onDeleteHistoryItem(id)}

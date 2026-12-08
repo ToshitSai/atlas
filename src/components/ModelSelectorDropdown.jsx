@@ -1,47 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { CHAT_MODEL_OPTIONS, findChatModelOption } from '../utils/modelOptions';
 
-const MODEL_OPTIONS = [
-  {
-    id: 'Atlas Research (Gen-4 Local)',
-    modelKey: 'qwen3-1.7b-gen4',
-    name: 'Atlas Research (Gen-4)',
-    provider: 'Local model',
-    desc: 'Specialized scientific planning and experiment analysis.',
-    contextLabel: 'Compact context',
-    isLocal: true,
-    badge: 'LOCAL',
-  },
-  {
-    id: 'Atlas Large',
-    modelKey: 'claude-sonnet-4-6',
-    name: 'Atlas Large (Frontier)',
-    provider: 'Anthropic Cloud',
-    desc: 'Advanced reasoning, coding and complex tasks.',
-    contextLabel: 'Extended context',
-    isLocal: false,
-    badge: 'CLOUD',
-  },
-  {
-    id: 'Atlas Balanced',
-    modelKey: 'gpt-4o-mini',
-    name: 'Atlas Balanced (Frontier)',
-    provider: 'OpenAI Cloud',
-    desc: 'General-purpose intelligence and multimodal tasks.',
-    contextLabel: 'Long context',
-    isLocal: false,
-    badge: 'CLOUD',
-  },
-  {
-    id: 'Atlas Fast',
-    modelKey: 'gemini-2.5-flash-lite',
-    name: 'Atlas Fast (Frontier)',
-    provider: 'Google Cloud',
-    desc: 'Fast responses and everyday assistance.',
-    contextLabel: 'Very long context',
-    isLocal: false,
-    badge: 'CLOUD',
-  },
-];
+const MODEL_OPTIONS = CHAT_MODEL_OPTIONS;
 
 export default function ModelSelectorDropdown({
   selectedModel = 'Atlas Research (Gen-4 Local)',
@@ -63,7 +23,7 @@ export default function ModelSelectorDropdown({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isOpen]);
 
-  const currentOption = (Array.isArray(MODEL_OPTIONS) && MODEL_OPTIONS.find((m) => m.id === selectedModel || m.name === selectedModel)) || MODEL_OPTIONS[0] || {};
+  const currentOption = findChatModelOption(selectedModel);
 
   return (
     <div className="relative inline-block" ref={dropdownRef}>

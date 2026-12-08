@@ -3,6 +3,7 @@ import { motion } from "framer-motion";
 import { uploadRagDocument } from "../api";
 import { useVoiceInput } from "../hooks/useVoiceInput";
 import { MAX_UPLOAD_FILE_BYTES, formatOversizedFileError, formatUploadError } from "../utils/uploadLimits";
+import { CHAT_MODEL_OPTIONS, findChatModelOption } from "../utils/modelOptions";
 import AttachmentArea from "./AttachmentArea";
 import ImageLightbox from "./ImageLightbox";
 
@@ -63,12 +64,7 @@ var MODE_OPTIONS = [
   { id: "fast", label: "Fast" },
 ];
 
-var MODEL_OPTIONS = [
-  { id: "Atlas Research (Gen-4 Local)", label: "Atlas Research", tag: "Gen-4" },
-  { id: "Atlas Large", label: "Atlas Large", tag: "Frontier" },
-  { id: "Atlas Balanced", label: "Atlas Balanced", tag: "Frontier" },
-  { id: "Atlas Fast", label: "Atlas Fast", tag: "Frontier" },
-];
+var MODEL_OPTIONS = CHAT_MODEL_OPTIONS;
 
 var GREETING_SETS = {
   morning: [
@@ -169,6 +165,8 @@ export default function AtlasHomeScreen(props) {
   var onSignUp = safeProps.onSignUp;
   var onSubmitQuery = safeProps.onSubmitQuery;
   var onOpenMobileMenu = safeProps.onOpenMobileMenu;
+  var sidebarOpen = safeProps.sidebarOpen !== undefined ? Boolean(safeProps.sidebarOpen) : true;
+  var onToggleSidebar = safeProps.onToggleSidebar;
 
   var queryState = useState(function () {
     try {
@@ -552,7 +550,7 @@ export default function AtlasHomeScreen(props) {
 
   var typedPlaceholder = (PHRASES[phraseIdx] || "").slice(0, charIdx);
   var currentModeObj = MODE_OPTIONS.find(function (m) { return m.id === selectedMode; }) || MODE_OPTIONS[1];
-  var currentModelObj = MODEL_OPTIONS.find(function (m) { return m.id === selectedModel; }) || MODEL_OPTIONS[0];
+  var currentModelObj = findChatModelOption(selectedModel);
   var isMultiline = inputHeight > 32;
 
   return (
@@ -652,6 +650,38 @@ export default function AtlasHomeScreen(props) {
         }}
       >
         <div style={{ position: "relative", display: "flex", alignItems: "center", gap: 8 }}>
+          {!sidebarOpen && typeof onToggleSidebar === "function" && (
+            <motion.button
+              type="button"
+              aria-label="Open sidebar"
+              title="Open sidebar"
+              whileHover={{ y: -1, backgroundColor: "rgba(0,0,0,0.035)" }}
+              onClick={function () {
+                if (typeof window !== "undefined" && window.innerWidth < 768 && typeof onOpenMobileMenu === "function") {
+                  onOpenMobileMenu();
+                } else {
+                  onToggleSidebar();
+                }
+              }}
+              style={{
+                width: 34,
+                height: 34,
+                border: "1px solid " + TOKENS.line,
+                background: TOKENS.card,
+                borderRadius: 10,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+                color: TOKENS.ink2,
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" stroke="currentColor" strokeWidth="1.4" />
+                <path d="M5.75 2.5v11" stroke="currentColor" strokeWidth="1.4" />
+              </svg>
+            </motion.button>
+          )}
           <div data-atlas-dropdown="true" style={{ position: "relative" }}>
             <motion.button
               type="button"

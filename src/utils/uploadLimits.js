@@ -2,11 +2,14 @@
  * Shared client-side upload policy across Home, Landing, and Active Chat.
  *
  * Vercel Serverless Functions (`/api/:path*` -> `/api/index.py`) enforce a
- * 4.5 MB total HTTP request-body limit. Capping raw file size at 4 MB leaves
- * ~512 KB of headroom for multipart/form-data boundaries and form fields.
+ * 4.5 MB per-request body limit. Files up to 3 MB upload in a single request;
+ * larger files (up to 10 MB) are automatically split into 2 MB chunks and
+ * reassembled server-side before RAG ingestion.
  */
-export const MAX_UPLOAD_FILE_BYTES = 4 * 1024 * 1024; // 4 MB
-export const MAX_UPLOAD_FILE_LABEL = '4 MB';
+export const MAX_UPLOAD_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
+export const MAX_UPLOAD_FILE_LABEL = '10 MB';
+export const CHUNK_UPLOAD_THRESHOLD_BYTES = 3 * 1024 * 1024; // 3 MB
+export const UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB
 
 export function formatOversizedFileError(fileSizeBytes) {
   const sizeMb = (Number(fileSizeBytes || 0) / (1024 * 1024)).toFixed(1);
