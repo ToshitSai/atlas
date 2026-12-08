@@ -89,6 +89,8 @@ export function useVoiceInput({ text, setText, onFocusInput }) {
       recog.onerror = (event) => {
         if (event.error === 'not-allowed') {
           setSpeechError('Microphone permission denied. Please allow microphone access.');
+        } else if (event.error === 'network') {
+          setSpeechError('Browser voice service is unavailable; please refresh the page to use AssemblyAI voice.');
         } else if (event.error !== 'no-speech') {
           setSpeechError(`Voice input error (${event.error}).`);
         }
@@ -180,7 +182,16 @@ export function useVoiceInput({ text, setText, onFocusInput }) {
           setSpeechError('Microphone permission denied. Please allow microphone access.');
           return;
         }
-        // Otherwise fall back to browser SpeechRecognition
+        if (err?.name === 'NotFoundError' || err?.name === 'DevicesNotFoundError') {
+          setSpeechError('No microphone detected on this device.');
+          return;
+        }
+        if (err?.name === 'NotReadableError' || err?.name === 'TrackStartError') {
+          setSpeechError('Microphone is busy in another application.');
+          return;
+        }
+        setSpeechError('Could not access microphone for voice recording.');
+        return;
       }
     }
 

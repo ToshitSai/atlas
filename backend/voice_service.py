@@ -112,6 +112,14 @@ def transcribe_audio_bytes(
             }
         if status == "error":
             err_msg = str(status_data.get("error") or "Transcription failed.")
+            if "no spoken audio" in err_msg.lower():
+                return {
+                    "text": "",
+                    "provider": "assemblyai",
+                    "transcriptId": tx_id,
+                    "filename": filename,
+                    "noSpeech": True,
+                }
             raise VoiceTranscriptionError(err_msg)
 
         time.sleep(0.5)
