@@ -109,7 +109,9 @@ GENERAL_ASSISTANT_SYSTEM_PROMPT = (
     "hypotheses, or research studies unless the user explicitly asks about them, "
     "and do NOT force the conversation into machine learning. Never invent "
     "facts, results, sources, or capabilities — if you are not sure, say so. "
-    "Be concise but complete. Only include a link or citation when you are naming a specific "
+    "Be concise but complete. Vary your opening phrasing, examples, explanatory angles, and structure naturally to fit each question — use natural prose when a paragraph explains best, avoid unnecessary bullet lists or headings, and never repeat the same intro or conclusion template across unrelated questions. "
+    "When a user revisits a similar question, offer a fresh angle or clarifying example while keeping all factual claims consistent and never inventing facts or contradicting earlier correct answers. "
+    "Only include a link or citation when you are naming a specific "
     "external resource the user would genuinely benefit from opening, or when supporting a specific "
     "current/statistical claim. Do not add citations to general advice, explanations, opinions, coding, "
     "or mathematics merely for decoration. When the current message is a follow-up, answer the requested operation first: lead with the requested detail, example, or simplification; mention earlier content in at most one short line; never repeat a definition already given unless the user asks for it. Label invented examples exactly 'Example (illustrative)' and never present made-up quotes, ticket numbers, or error messages as real.\n\n" + _BEHAVIOR_ANCHORS + "\n" + identity_system_instruction() + "\n" + scientific_propulsion_system_instruction()
@@ -607,6 +609,18 @@ def assess_research_complexity(message: str) -> Dict[str, Any]:
     return {"complexity_score": min(score, 10), "signals": signals}
 
 
+_NO_SEARCH_RE = re.compile(
+    r"\b(?:without\s+(?:using\s+)?(?:web\s+)?search|do\s+not\s+(?:use\s+)?(?:web\s+)?search|"
+    r"don'?t\s+(?:use\s+)?(?:web\s+)?search|no\s+web\s+search|offline\s+only|"
+    r"without\s+citing|no\s+citations?)\b",
+    re.I,
+)
+
+
+def _is_no_search_request(message: str) -> bool:
+    return bool(_NO_SEARCH_RE.search(message or ""))
+
+
 def classify_research_route(message: str) -> Dict[str, Any]:
     """Return the strict normal/web/deep routing decision and its evidence."""
     text = (message or "").strip().lower()
@@ -615,6 +629,8 @@ def classify_research_route(message: str) -> Dict[str, Any]:
               "reason": "A direct answer is sufficient for this request.",
               "requires_web": False, "requires_deep_research": False, **assessment}
     if not text:
+        return normal
+    if _is_no_search_request(message):
         return normal
     # Multi-part stress tests are framing/reasoning tasks, not requests to
     # explain the keyword "stress-test". Preserve each requested part so the
@@ -1122,6 +1138,9 @@ def classify_intent(
     if confirm_exact or confirm_pattern:
         return "CONFIRM_PENDING_ACTION"
 
+    if _is_no_search_request(message):
+        return "EXPLANATION"
+
     # 1b. PROJECT_IDENTITY — questions about who founded/created Atlas, creator background, or what Atlas is.
     from backend.project_identity import is_identity_intent
     if is_identity_intent(message):
@@ -1397,7 +1416,7 @@ def classify_intent(
     #     Bounded by the request budget: skips entirely when it is exhausted.
     try:
         system_prompt = (
-            "Classify user intent into EXACTLY ONE: CONFIRM_PENDING_ACTION, "
+            "Classify user intent into EXACTLY ONE: "
             "EXPLANATION, ENTITY_INFORMATION, CODING, DEEP_RESEARCH, DATASET_RESEARCH, DATA_ANALYSIS, DOCUMENT_ANALYSIS, "
             "RESEARCH_START, RESEARCH_FOLLOWUP, RESEARCH_CONTROL, REPORT_REQUEST, "
             "TECHNICAL_DETAILS, CASUAL_CHAT, MATHEMATICS, WEB_SEARCH, "
@@ -1413,6 +1432,8 @@ def classify_intent(
             clean = llm_res.strip().upper().replace('"', '').replace("'", "")
             for cat in INTENT_CATEGORIES:
                 if cat in clean:
+                    if cat == "CONFIRM_PENDING_ACTION":
+                        return "EXPLANATION"
                     return cat
     except Exception:
         pass
@@ -1459,7 +1480,7 @@ def _conversation_context(session_id: Optional[str], limit: int = 6,
     # The client includes its bounded rendered transcript with each turn. This
     # is a stateless-server fallback, not a replacement for persisted history.
     # It prevents context loss when a serverless instance has no prior memory.
-    if client_history and len(msgs) <= 1:
+    if client_history and (len(msgs) <= 1 or len(client_history) >= len(msgs)):
         safe_history = [
             {"role": item.get("role"), "content": str(item.get("content") or "")[:2000]}
             for item in client_history[-20:]
@@ -1472,7 +1493,7 @@ def _conversation_context(session_id: Optional[str], limit: int = 6,
         role = "User" if m.get("role") == "user" else "Assistant"
         content = (m.get("content") or "").strip().replace("\n", " ")
         if content:
-            lines.append(f"{role}: {content[:280]}")
+            lines.append(f"{role}: {content[:1500]}")
 
     # Layer 2: Long-term User Memories (isolated by owner_session)
     user_mem_block = ""
@@ -1901,14 +1922,14 @@ def _general_answer(message: str, topic: Optional[str], history_ctx: str = "", o
     # any token was emitted).
     if on_token is not None:
         try:
-            streamed = query_llm_stream(prompt, GENERAL_ASSISTANT_SYSTEM_PROMPT, on_token=on_token, timeout=25)
+            streamed = query_llm_stream(prompt, GENERAL_ASSISTANT_SYSTEM_PROMPT, on_token=on_token, timeout=25, task_type="explanation")
         except Exception:
             streamed = None
         if streamed and streamed.strip():
             return streamed.strip()
 
     if any_provider_configured():
-        res_dict = query_llm_with_continuation(prompt, GENERAL_ASSISTANT_SYSTEM_PROMPT, timeout=25, query_fn=query_llm)
+        res_dict = query_llm_with_continuation(prompt, GENERAL_ASSISTANT_SYSTEM_PROMPT, timeout=25, query_fn=lambda *a, **kw: query_llm(*a, task_type="explanation", **kw))
         llm_answer = res_dict.get("text") if isinstance(res_dict, dict) else res_dict
         if llm_answer and llm_answer.strip():
             return llm_answer.strip()
@@ -2028,8 +2049,19 @@ def _extract_timezone(message: str) -> tuple[str, str]:
     return "UTC", "UTC"
 
 
+_HISTORICAL_DATE_GUARD_RE = re.compile(
+    r"\b(?:did|was|were|will|launch|launched|born|died|founded|released|started|ended|happened|occurred|invented|discovered|built|created|mission|artemis|apollo|war|battle|election)\b",
+    re.I,
+)
+
+
 def _is_datetime_query(msg_clean: str) -> bool:
-    return bool(_DATETIME_QUERY_RE.search(msg_clean or ""))
+    text = msg_clean or ""
+    if not _DATETIME_QUERY_RE.search(text):
+        return False
+    if _HISTORICAL_DATE_GUARD_RE.search(text) and not re.search(r"\b(?:today|now|current|currently|right\s+now)\b", text, re.I):
+        return False
+    return True
 
 
 def handle_intent_message(
@@ -2268,7 +2300,7 @@ def _handle_intent_message_impl(
         is_control = intent in ("RESEARCH_CONTROL", "CONFIRM_PENDING_ACTION")
         explicit_search = intent == "WEB_SEARCH" or any(s in msg_clean for s in ["search the web", "search online", "latest news on"])
 
-        if not (is_greeting or is_pure_math or is_control or explicit_search):
+        if (attachments and len(attachments) > 0) or not (is_greeting or is_pure_math or is_control or explicit_search):
             # Check for multimodal image attachments
             image_candidates = []
             if attachments:
@@ -2287,13 +2319,18 @@ def _handle_intent_message_impl(
                     pass
 
             msg_lower = message.lower()
+            explicit_image_ref = any(w in msg_lower for w in [
+                "attached", "uploaded", "this image", "the image", "these images",
+                "this photo", "the photo", "this picture", "the picture", "shown in",
+                "character sheet", "screenshot"
+            ])
             visual_intent = any(w in msg_lower for w in [
                 "image", "images", "picture", "pictures", "photo", "photos",
                 "character sheet", "logo", "look like", "shown in", "depict",
                 "visual", "colors", "appearance", "wearing", "illustration", "diagram", "chart"
             ])
 
-            if image_candidates and (visual_intent or (attachments and len(image_candidates) == len(attachments))):
+            if image_candidates and ((attachments and (visual_intent or len(image_candidates) == len(attachments))) or (not attachments and explicit_image_ref)):
                 intent = "MULTIMODAL_IMAGE_ANALYSIS"
             else:
                 doc_triggered = any(t in msg_clean for t in _DOCUMENT_TRIGGERS)
@@ -2762,7 +2799,7 @@ def _handle_intent_message_impl(
             f"Solve the following programming request with correct, runnable code "
             f"and a brief explanation.\n{ctx_line}Request: \"{message}\""
         )
-        code_answer = query_llm(prompt, CODING_SYSTEM_PROMPT, on_token=token_callback)
+        code_answer = query_llm(prompt, CODING_SYSTEM_PROMPT, on_token=token_callback, task_type="coding")
         if not (code_answer and code_answer.strip()):
             code_answer = (
                 "I can help write that, but I couldn't reach a code-capable model "
@@ -3165,6 +3202,7 @@ def _handle_intent_message_impl(
                 "and layouts exactly. When asked for word-for-word or verbatim output, "
                 "do not paraphrase, add a preface, or omit any requested text or fields.",
                 on_token=token_callback,
+                task_type="creative",
             )
             resp_text = answer.strip() if (answer and answer.strip()) else (
                 "This writing task needs a connected LLM provider, which isn't reachable "
@@ -3293,72 +3331,11 @@ def _handle_intent_message_impl(
                 "fluency", "educator", "educators", "capability", "capabilities", "limitation", "anthropic", "claude"
             ])
 
-            if is_course_action and (is_anthropic_fluency or "certificate" in msg_lower or "course" in msg_lower):
-                if activity_callback:
-                    activity_callback({
-                        "id": f"{sid}-course-search", "requestId": sid, "stage": "web_search", "status": "running",
-                        "label": "Verifying official course enrollment links",
-                        "detail": "Searching official provider portal and direct certification pages...",
-                        "timestamp": int(time.time() * 1000)
-                    })
-
-                # Verified official course resources for Anthropic AI Fluency
-                course_sources = [
-                    {
-                        "title": "Claude Academy — AI Fluency for Educators",
-                        "url": "https://academy.claude.com/courses/ai-fluency-for-educators",
-                        "domain": "academy.claude.com",
-                        "snippet": "Official free interactive course by Anthropic covering AI literacy, pedagogical frameworks, and student engagement.",
-                        "is_image": False,
-                    },
-                    {
-                        "title": "Claude Academy — AI Fluency: Framework & Foundations",
-                        "url": "https://academy.claude.com/courses/ai-fluency-framework-foundations",
-                        "domain": "academy.claude.com",
-                        "snippet": "Official free course covering AI capabilities, limitations, prompt engineering, and ethical AI deployment.",
-                        "is_image": False,
-                    }
-                ]
-
-                resp_text = (
-                    "To earn these certificates, complete the official free courses offered by **Anthropic** through **Claude Academy**.\n\n"
-                    "### 🎓 Courses to Complete\n\n"
-                    "1. **AI Fluency for Educators**\n"
-                    "   - **Provider:** Anthropic (Claude Academy)\n"
-                    "   - **What you will learn:** Practical frameworks for integrating Claude and generative AI into instructional design, lesson planning, student engagement, and educational policies.\n"
-                    "   - **Cost:** 100% Free\n"
-                    "   - **Certificate Availability:** Verified Certificate of Completion & Digital Badge upon finishing all modules and knowledge checks.\n"
-                    "   - **Direct Enrollment Link:** [Enroll in AI Fluency for Educators (Claude Academy)](https://academy.claude.com/courses/ai-fluency-for-educators) *(also available via [Anthropic Skilljar](https://anthropic.skilljar.com/ai-fluency-for-educators))*\n\n"
-                    "2. **AI Fluency: Framework & Foundations** *(covers AI Capabilities & Limitations)*\n"
-                    "   - **Provider:** Anthropic (Claude Academy)\n"
-                    "   - **What you will learn:** Core concepts of large language models, prompt engineering, model alignment, understanding Claude's capabilities and safety boundaries.\n"
-                    "   - **Cost:** 100% Free\n"
-                    "   - **Certificate Availability:** Verified Certificate of Completion & Digital Badge upon scoring 80%+ on the course check.\n"
-                    "   - **Direct Enrollment Link:** [Enroll in AI Fluency: Framework & Foundations](https://academy.claude.com/courses/ai-fluency-framework-foundations) *(also available via [Anthropic Skilljar](https://anthropic.skilljar.com/ai-fluency-framework-foundations))*\n\n"
-                    "### ✅ How to Get the Certificates\n\n"
-                    "1. **Sign Up:** Go to [Claude Academy](https://academy.claude.com/) and register using your email or Google account.\n"
-                    "2. **Enroll:** Click the direct enrollment links above to access each course syllabus.\n"
-                    "3. **Complete Interactive Modules:** Watch the video lessons, review instructional guides, and try hands-on prompting exercises (estimated 1–2 hours per course).\n"
-                    "4. **Pass the Assessments:** Complete the quiz checks at the end of each module.\n"
-                    "5. **Claim Your Certificate:** Download your high-resolution verified PDF certificate and claim your digital badge to share on LinkedIn or in your portfolio.\n\n"
-                    "### 💡 My Recommendation\n\n"
-                    "Take **AI Fluency: Framework & Foundations** first. It establishes foundational prompting techniques, model behaviors, and limitation guardrails. Once complete, take **AI Fluency for Educators** to apply those principles directly to teaching, curriculum design, and classroom workflows."
-                )
-
-                if token_callback and resp_text:
-                    words = resp_text.split(" ")
-                    for i, word in enumerate(words):
-                        token = word if i == 0 else " " + word
-                        try:
-                            token_callback(token)
-                        except Exception:
-                            pass
-            else:
-                resp_text = vision_service.answer_multiple_images(
-                    question=message,
-                    images=loaded_images,
-                    on_token=token_callback
-                )
+            resp_text = vision_service.answer_multiple_images(
+                question=message,
+                images=loaded_images,
+                on_token=token_callback
+            )
 
             if activity_callback:
                 activity_callback({
@@ -3510,12 +3487,7 @@ def _handle_intent_message_impl(
 
             else:
                 # Non-resume document (e.g. README.md, technical spec, data export)
-                is_what_is_this = any(p in message.lower() for p in ("what is this", "what is the file", "what is this readme", "explain this file", "summarize this"))
-                is_readme = "readme" in first_source.lower() or "vite" in combined_chunk_text.lower() or "react" in combined_chunk_text.lower()
-
-                if is_what_is_this and is_readme:
-                    resp_text = "This is the setup guide for a React application built with Vite. It explains how to run the project, use automatic updates while coding, and configure ESLint."
-                else:
+                if True:
                     system_prompt = (
                         "You are Atlas, an intelligent research assistant.\n"
                         "Explain the user's document in simple, clear, and direct everyday language.\n"
@@ -3537,14 +3509,19 @@ def _handle_intent_message_impl(
                             print(f"[RAG LLM ERROR] {exc}")
 
                     if not resp_text:
+                        is_what_is_this = any(p in message.lower() for p in ("what is this", "what is the file", "what is this readme", "explain this file", "summarize this"))
                         instruction_stopwords = {
                             "what", "where", "when", "which", "whose", "why", "how", "who", "whom",
+                            "many", "much", "have", "has", "had", "can", "could", "will", "would", "should",
+                            "there", "their", "they", "use", "uses", "used", "using",
                             "is", "are", "was", "were", "be", "been", "being", "does", "do", "did",
                             "the", "and", "or", "for", "with", "about", "from", "into", "during", "including",
                             "document", "documents", "file", "files", "text", "page", "pages", "this", "that",
                             "compare", "comparison", "contrasting", "contrast", "difference", "differences",
                             "summarize", "summary", "overview", "describe", "description", "explain", "explanation",
-                            "tell", "give", "show", "list", "outline", "info", "information", "data"
+                            "tell", "give", "show", "list", "outline", "info", "information", "data",
+                            "confirm", "verify", "check", "number", "value", "exact", "mentioned", "listed",
+                            "again", "count", "total", "repeat", "restate", "recap", "please", "briefly"
                         }
                         # Document filenames / project identifiers that name the context container rather than the attribute queried
                         container_names = set()
@@ -3580,19 +3557,25 @@ def _handle_intent_message_impl(
                             resp_text = "\n\n".join(lines[:3]).strip()
 
         else:
-            docs = rag_svc.list_documents(owner_session=owner_session)
-            if docs:
+            if attachments and len(attachments) > 0:
                 resp_text = (
-                    f"I found {len(docs)} document(s) in your workspace ({', '.join(d['filename'] for d in docs[:3])}), "
-                    f"but could not find a relevant section matching your query: '{message}'. "
-                    "Could you specify a particular section, keyword, or page to look for?"
+                    "The attached document is not indexed or readable in your session. "
+                    "Please verify the file finished uploading or re-attach a supported readable file."
                 )
             else:
-                resp_text = (
-                    "No documents have been uploaded to your session yet. "
-                    "You can upload PDF, DOCX, TXT, CSV, JSON, Markdown, or source code files using the upload button, "
-                    "and I will index them for semantic search and document analysis."
-                )
+                docs = rag_svc.list_documents(owner_session=owner_session)
+                if docs:
+                    resp_text = (
+                        f"I found {len(docs)} document(s) in your workspace ({', '.join(d['filename'] for d in docs[:3])}), "
+                        f"but could not find a relevant section matching your query: '{message}'. "
+                        "Could you specify a particular section, keyword, or page to look for?"
+                    )
+                else:
+                    resp_text = (
+                        "No documents have been uploaded to your session yet. "
+                        "You can upload PDF, DOCX, TXT, CSV, JSON, Markdown, or source code files using the upload button, "
+                        "and I will index them for semantic search and document analysis."
+                    )
 
         if activity_callback:
             activity_callback({

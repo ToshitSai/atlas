@@ -37,6 +37,22 @@ from backend.rag_storage import (
 SUPPORTED_EXTENSIONS = ALL_SUPPORTED_EXTENSIONS
 
 
+def _contains_sensitive_credentials(text: str) -> bool:
+    """Detect obvious credentials, private keys, or backup recovery-code dumps."""
+    if not text:
+        return False
+    low = text.lower()
+    if "-----begin " in low and "private key-----" in low:
+        return True
+    if any(tok in text for tok in ("ghp_", "gho_", "AIzaSy", "sk-proj-", "AKIA")):
+        return True
+    if ("recovery code" in low or "backup code" in low or "backup recovery" in low):
+        hex_codes = re.findall(r"\b[0-9a-f]{6,12}-[0-9a-f]{6,12}\b", low)
+        if len(hex_codes) >= 3:
+            return True
+    return False
+
+
 def safe_filename(name: str) -> str:
     name = os.path.basename((name or "").replace("\\", "/"))
     name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._")
@@ -252,6 +268,11 @@ class RAGService:
         # 1. Multi-format extraction (documents + multimodal images)
         sections, extra_meta = extract_document_or_image(clean_name, content, owner_session=owner_session)
 
+        # Block obvious credentials / recovery-code dumps from indexing
+        combined_extracted = "\n".join(str(s.get("text") or "") for s in (sections or []))
+        if _contains_sensitive_credentials(combined_extracted):
+            raise ValueError("Document contains sensitive credentials or recovery codes and cannot be indexed.")
+
         # 2. Secure original file storage
         try:
             store_original_file(doc_id, clean_name, content, owner_session)
@@ -322,6 +343,24 @@ class RAGService:
         Priority 3: Documents in persistent knowledge base when relevant.
         Priority 4: General model knowledge (clean fallback, no forced unrelated docs).
         """
+        if os.environ.get("ATLAS_RAG_ENABLED", "true").strip().lower() in ("0", "false", "no"):
+            return {
+                "active": False,
+                "chunks": [],
+                "context_text": "",
+                "citations": [],
+                "diagnostics": {"priority_tier": 4, "retrieval_method": "rag_disabled"}
+            }
+
+        if not owner_session or owner_session == "anonymous":
+            return {
+                "active": False,
+                "chunks": [],
+                "context_text": "",
+                "citations": [],
+                "diagnostics": {"priority_tier": 4, "retrieval_method": "denied_missing_owner"}
+            }
+
         if rag_mode == "off":
             return {
                 "active": False,
@@ -355,22 +394,48 @@ class RAGService:
         previous_context_reused = False
         active_ids_logged: List[str] = []
 
-        # Priority 1: Current Explicit Attachments
+        # Priority 1: Current Explicit Attachments (strict document ID match, no filename substitution)
         candidate_ids = []
+        missing_p1_ids = []
         if active_document_ids:
-            candidate_ids.extend([str(did) for did in active_document_ids if did])
+            for did in active_document_ids:
+                if did:
+                    s_did = str(did)
+                    if s_did in user_doc_by_id:
+                        candidate_ids.append(s_did)
+                    else:
+                        missing_p1_ids.append(s_did)
         if active_attachments:
             for att in active_attachments:
                 if isinstance(att, dict):
                     aid = att.get("document_id") or att.get("id") or att.get("file_id")
                     afn = str(att.get("filename") or att.get("name") or "").lower()
-                    if aid and str(aid) in user_doc_by_id:
-                        candidate_ids.append(str(aid))
+                    if aid:
+                        s_aid = str(aid)
+                        if s_aid in user_doc_by_id:
+                            candidate_ids.append(s_aid)
+                        else:
+                            missing_p1_ids.append(s_aid)
                     elif afn and afn in user_doc_by_name:
                         candidate_ids.append(str(user_doc_by_name[afn]["id"]))
 
         # Filter strictly by document ownership
         validated_p1 = [did for did in dict.fromkeys(candidate_ids) if did in user_doc_by_id]
+        if (active_attachments or active_document_ids) and not validated_p1:
+            return {
+                "active": False,
+                "chunks": [],
+                "context_text": "",
+                "citations": [],
+                "diagnostics": {
+                    "requestId": request_id or "",
+                    "conversationId": session_id or "",
+                    "priorityTier": 1,
+                    "retrievalMethod": "attachment_not_indexed_or_unauthorized",
+                    "retrievalMode": "none",
+                    "missingAttachmentIds": missing_p1_ids,
+                }
+            }
         if validated_p1:
             target_doc_ids = validated_p1
             priority_tier = 1
@@ -378,51 +443,80 @@ class RAGService:
             current_attachments_prioritized = True
             active_ids_logged = list(validated_p1)
 
-        # Priority 2: Earlier Conversation Attachments
+        # Priority 2: Earlier Conversation Attachments (scoped to this conversation, strict ID match)
         if target_doc_ids is None and conversation_history:
-            q_lower = query.lower()
-            doc_reference_markers = (
-                "it", "this", "my resume", "the resume", "my cv", "the cv",
-                "the file", "the document", "the certificate", "the pdf",
-                "earlier", "previous", "above", "roles", "skills", "summary",
-                "which roles", "what jobs"
-            )
-            # Only trigger Priority 2 if the user's query actually refers to prior documents/context
-            is_referring = any(m in q_lower for m in doc_reference_markers)
-            if is_referring:
-                prev_ids = []
-                for turn in reversed(conversation_history):
-                    if isinstance(turn, dict):
-                        t_atts = turn.get("attachments") or []
-                        for tatt in t_atts:
-                            if isinstance(tatt, dict):
-                                taid = tatt.get("document_id") or tatt.get("id") or tatt.get("file_id")
-                                tafn = str(tatt.get("filename") or tatt.get("name") or "").lower()
-                                if taid and str(taid) in user_doc_by_id:
+            prev_ids = []
+            for turn in reversed(conversation_history):
+                if isinstance(turn, dict):
+                    t_atts = turn.get("attachments") or []
+                    for tatt in t_atts:
+                        if isinstance(tatt, dict):
+                            taid = tatt.get("document_id") or tatt.get("id") or tatt.get("file_id")
+                            tafn = str(tatt.get("filename") or tatt.get("name") or "").lower()
+                            if taid:
+                                if str(taid) in user_doc_by_id:
                                     prev_ids.append(str(taid))
-                                elif tafn and tafn in user_doc_by_name:
-                                    prev_ids.append(str(user_doc_by_name[tafn]["id"]))
-                validated_p2 = [did for did in dict.fromkeys(prev_ids) if did in user_doc_by_id]
-                if validated_p2:
-                    target_doc_ids = validated_p2
-                    priority_tier = 2
-                    retrieval_method = "conversation_history_attachment"
-                    previous_context_reused = True
+                            elif tafn and tafn in user_doc_by_name:
+                                prev_ids.append(str(user_doc_by_name[tafn]["id"]))
+            validated_p2 = [did for did in dict.fromkeys(prev_ids) if did in user_doc_by_id]
+            if validated_p2:
+                target_doc_ids = validated_p2
+                priority_tier = 2
+                retrieval_method = "conversation_history_attachment"
+                previous_context_reused = True
+                active_ids_logged = list(validated_p2)
 
-        # Priority 3: Persistent Knowledge Base (searches all user_docs)
+        # Priority 2b: Persisted conversation-scoped attachments (survives page reload & serverless hops)
+        if target_doc_ids is None and session_id:
+            try:
+                from database.store import store as conv_store
+                sess = conv_store.get_session(session_id) or {}
+                sess_atts = sess.get("last_active_attachments") or []
+                if isinstance(sess_atts, list) and sess_atts:
+                    validated_sess = [
+                        str(did) for did in dict.fromkeys(sess_atts)
+                        if str(did) in user_doc_by_id
+                    ]
+                    if validated_sess:
+                        target_doc_ids = validated_sess
+                        priority_tier = 2
+                        retrieval_method = "conversation_session_attachment"
+                        previous_context_reused = True
+                        active_ids_logged = list(validated_sess)
+            except Exception as sess_err:
+                print(f"[RAG SESSION LOOKUP WARNING] {sess_err}")
+
+        # Opt-in retrieval only: do not scan persistent knowledge base unless
+        # explicitly requested via rag_mode="knowledge_base" and allowed by config.
         if target_doc_ids is None:
+            allow_kb = (
+                rag_mode == "knowledge_base"
+                and os.environ.get("ATLAS_DISABLE_KB_AUTOPROBE", "true").strip().lower() not in ("1", "true", "yes")
+            )
+            if not allow_kb:
+                return {
+                    "active": False,
+                    "chunks": [],
+                    "context_text": "",
+                    "citations": [],
+                    "diagnostics": {"priority_tier": 4, "retrieval_method": "opt_in_no_selection"}
+                }
             priority_tier = 3
             retrieval_method = "persistent_knowledge_base"
 
         # Generate query vector if provider is available
         profile = registry.resolve_default_profile()
         query_vector = None
+        degraded_reason = None
         try:
             vecs = registry.generate_embeddings([query], profile=profile)
             if vecs:
                 query_vector = vecs[0]
-        except EmbeddingProviderUnavailableError:
+            else:
+                degraded_reason = "embedding_empty_response"
+        except EmbeddingProviderUnavailableError as emb_err:
             query_vector = None
+            degraded_reason = type(emb_err).__name__
 
         # Execute hybrid search with strict document scoping
         is_comparison = any(w in query.lower() for w in ("compare", "comparison", "contrast", "both", "all", "versus", "vs", "difference", "differences"))
@@ -435,6 +529,7 @@ class RAGService:
             limit=search_limit,
             document_ids=target_doc_ids
         )
+        hits = [h for h in hits if not _contains_sensitive_credentials(str(h.get("content") or h.get("text") or ""))]
 
         # Fallback for Priority 1 & 2: If query was exploratory/advisory (e.g., "What is this?",
         # "Based on my resume what roles can I apply?", "Summarize"), BM25 score may be low.
@@ -569,6 +664,10 @@ class RAGService:
             "conversationId": session_id or "",
             "priorityTier": priority_tier,
             "retrievalMethod": retrieval_method,
+            "retrievalMode": "hybrid_semantic" if query_vector else "degraded_lexical",
+            "embeddingProfile": getattr(profile, "profile_id", None) or getattr(profile, "model", None) or "none",
+            "embeddingDimensions": getattr(profile, "dimensions", None),
+            "degradedReason": degraded_reason,
             "currentAttachmentsPrioritized": current_attachments_prioritized,
             "previousContextReused": previous_context_reused,
             "activeAttachmentIds": active_ids_logged,

@@ -212,7 +212,7 @@ class EmbeddingRegistry:
                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
             )
             try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
+                with urllib.request.urlopen(req, timeout=8) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 raw_items = data.get("data", [])
                 vecs = [item["embedding"] for item in raw_items]
@@ -242,7 +242,7 @@ class EmbeddingRegistry:
                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
             )
             try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
+                with urllib.request.urlopen(req, timeout=8) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 sorted_data = sorted(data.get("data", []), key=lambda item: item.get("index", 0))
                 vecs = [item["embedding"] for item in sorted_data]

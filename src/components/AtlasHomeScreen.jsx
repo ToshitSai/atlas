@@ -1,5 +1,9 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
+import { uploadRagDocument } from "../api";
+import { MAX_UPLOAD_FILE_BYTES, formatOversizedFileError, formatUploadError } from "../utils/uploadLimits";
+import AttachmentArea from "./AttachmentArea";
+import ImageLightbox from "./ImageLightbox";
 
 var TOKENS = {
   sans: '"Inter","Segoe UI",-apple-system,system-ui,sans-serif',
@@ -65,11 +69,39 @@ var MODEL_OPTIONS = [
   { id: "Atlas Fast", label: "Atlas Fast", tag: "Frontier" },
 ];
 
-function getGreetingWords() {
-  var h = new Date().getHours();
-  if (h < 12) return ["Good", "morning."];
-  if (h < 17) return ["Good", "afternoon."];
-  return ["Good", "evening."];
+var GREETING_SETS = {
+  morning: [
+    "Good morning. What should we investigate?",
+    "Morning. What should we explore today?",
+    "Good morning. What's on your research agenda?",
+  ],
+  afternoon: [
+    "Good afternoon. What should we investigate?",
+    "Good afternoon. What problem shall we solve?",
+    "Afternoon. Ready to launch an investigation?",
+  ],
+  evening: [
+    "Good evening. What should we investigate?",
+    "Good evening. What topic shall we explore?",
+    "Evening. Ready for tonight's research?",
+  ],
+  night: [
+    "Working late? What should we investigate?",
+    "Good night. What shall we analyze?",
+    "Late night session. What are we exploring?",
+  ],
+};
+
+function getGreetingBand(h) {
+  if (h >= 5 && h < 12) return "morning";
+  if (h >= 12 && h < 17) return "afternoon";
+  if (h >= 17 && h < 22) return "evening";
+  return "night";
+}
+
+function pickTimeGreeting(band) {
+  var list = GREETING_SETS[band] || GREETING_SETS.afternoon;
+  return list[Math.floor(Math.random() * list.length)].split(" ");
 }
 
 function IconArrowUp(props) {
@@ -102,6 +134,20 @@ function IconPlus(props) {
   );
 }
 
+function IconVoiceWave(props) {
+  var size = props.size || 16;
+  var color = props.color || "currentColor";
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" style={props.style}>
+      <line x1="5" y1="10" x2="5" y2="14" stroke={color} strokeWidth="2.2" strokeLinecap="round" />
+      <line x1="9" y1="7" x2="9" y2="17" stroke={color} strokeWidth="2.2" strokeLinecap="round" />
+      <line x1="13" y1="4" x2="13" y2="20" stroke={color} strokeWidth="2.2" strokeLinecap="round" />
+      <line x1="17" y1="7" x2="17" y2="17" stroke={color} strokeWidth="2.2" strokeLinecap="round" />
+      <line x1="21" y1="10" x2="21" y2="14" stroke={color} strokeWidth="2.2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function IconMicroscope(props) {
   var size = props.size || 13;
   var color = props.color || "currentColor";
@@ -115,34 +161,354 @@ function IconMicroscope(props) {
 
 export default function AtlasHomeScreen(props) {
   var safeProps = props || {};
+  var currentUser = safeProps.currentUser || null;
+  var propSelectedModel = safeProps.selectedModel;
+  var onSelectModel = safeProps.onSelectModel;
   var onLogIn = safeProps.onLogIn;
   var onSignUp = safeProps.onSignUp;
   var onSubmitQuery = safeProps.onSubmitQuery;
+  var onOpenMobileMenu = safeProps.onOpenMobileMenu;
 
-  var queryState = useState("");
+  var queryState = useState(function () {
+    try {
+      var rawDraft = sessionStorage.getItem("atlas_draft_prompt");
+      if (rawDraft) {
+        var parsed = JSON.parse(rawDraft);
+        if (parsed && typeof parsed.text === "string") return parsed.text;
+      }
+    } catch (e) {}
+    return "";
+  });
   var query = queryState[0];
   var setQuery = queryState[1];
+  var textareaRef = useRef(null);
+  var fileInputRef = useRef(null);
+  var attachmentsState = useState([]);
+  var attachments = attachmentsState[0];
+  var setAttachments = attachmentsState[1];
+  var previewImageState = useState(null);
+  var previewImage = previewImageState[0];
+  var setPreviewImage = previewImageState[1];
+  var attachmentNoticeState = useState("");
+  var attachmentNotice = attachmentNoticeState[0];
+  var setAttachmentNotice = attachmentNoticeState[1];
+  var pendingSendRef = useRef(null);
+  var listeningState = useState(false);
+  var isListening = listeningState[0];
+  var setIsListening = listeningState[1];
+  var speechErrorState = useState("");
+  var speechError = speechErrorState[0];
+  var setSpeechError = speechErrorState[1];
+  var recognitionRef = useRef(null);
+  var baseVoiceTextRef = useRef("");
+
+  useEffect(function () {
+    return function () {
+      if (recognitionRef.current) {
+        try { recognitionRef.current.abort(); } catch (e) {}
+        recognitionRef.current = null;
+      }
+    };
+  }, []);
+
+  function stopListening() {
+    if (recognitionRef.current) {
+      try { recognitionRef.current.stop(); } catch (e) {
+        try { recognitionRef.current.abort(); } catch (err) {}
+      }
+      recognitionRef.current = null;
+    }
+    setIsListening(false);
+  }
+
+  function toggleListening(e) {
+    if (e && typeof e.preventDefault === "function") e.preventDefault();
+    setSpeechError("");
+    var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setSpeechError("Voice input is not supported in this browser.");
+      return;
+    }
+    if (isListening) {
+      stopListening();
+      return;
+    }
+    try {
+      var recog = new SpeechRecognition();
+      recog.continuous = true;
+      recog.interimResults = true;
+      recog.lang = "en-US";
+      baseVoiceTextRef.current = query ? (query.endsWith(" ") ? query : query + " ") : "";
+
+      recog.onstart = function () {
+        setIsListening(true);
+        setSpeechError("");
+      };
+      recog.onresult = function (event) {
+        var interim = "";
+        var finalTxt = "";
+        for (var i = event.resultIndex; i < event.results.length; i++) {
+          if (event.results[i].isFinal) {
+            finalTxt += event.results[i][0].transcript;
+          } else {
+            interim += event.results[i][0].transcript;
+          }
+        }
+        if (finalTxt) {
+          baseVoiceTextRef.current += finalTxt + " ";
+        }
+        setQuery(baseVoiceTextRef.current + interim);
+      };
+      recog.onerror = function (event) {
+        if (event.error === "not-allowed") {
+          setSpeechError("Microphone permission denied. Please allow microphone access.");
+        } else if (event.error !== "no-speech") {
+          setSpeechError("Voice input error (" + event.error + ").");
+        }
+        stopListening();
+      };
+      recog.onend = function () {
+        setIsListening(false);
+        recognitionRef.current = null;
+      };
+      recognitionRef.current = recog;
+      recog.start();
+      if (textareaRef.current) textareaRef.current.focus();
+    } catch (err) {
+      setIsListening(false);
+      recognitionRef.current = null;
+      setSpeechError("Could not start voice input. Please try again.");
+    }
+  }
+
+  useEffect(function () {
+    if (!pendingSendRef.current) return;
+    var hasInFlight = attachments.some(function (a) {
+      return a.status === "UPLOADING" || a.status === "EXTRACTING" || a.status === "INDEXING" || a.status === "STORING";
+    });
+    if (hasInFlight) return;
+    var hasFailed = attachments.some(function (a) { return a.status === "FAILED"; });
+    if (hasFailed) {
+      pendingSendRef.current = null;
+      setAttachmentNotice("Please retry or remove the failed attachment before sending.");
+      return;
+    }
+    var queued = pendingSendRef.current;
+    pendingSendRef.current = null;
+    setAttachmentNotice("");
+    handleSend(null, queued);
+  }, [attachments]);
+
+  async function processFiles(files) {
+    setAttachmentNotice("");
+    var fileList = Array.from(files || []);
+    for (var i = 0; i < fileList.length; i++) {
+      (async function (file) {
+        var tempId = "att-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
+        var isImg = file.type && file.type.startsWith("image/");
+        var ext = (file.name.split(".").pop() || "").toLowerCase();
+        var supportedExts = ["pdf","docx","txt","md","markdown","csv","tsv","xlsx","json","html","htm","xml","pptx","py","js","ts","jsx","tsx","java","c","cpp","rs","go","sql","sh","yaml","yml","png","jpg","jpeg","webp","gif"];
+        if (supportedExts.indexOf(ext) === -1) {
+          setAttachments(function (prev) {
+            return prev.concat([{
+              tempId: tempId,
+              rawFile: file,
+              filename: file.name,
+              size: file.size,
+              doc_type: ext || "file",
+              is_image: Boolean(isImg),
+              previewUrl: null,
+              status: "FAILED",
+              stage: "uploading",
+              category: "unsupported_format",
+              error: "Unsupported format (." + (ext || "unknown") + ").",
+            }]);
+          });
+          return;
+        }
+        if (file.size > MAX_UPLOAD_FILE_BYTES) {
+          setAttachments(function (prev) {
+            return prev.concat([{
+              tempId: tempId,
+              rawFile: file,
+              filename: file.name,
+              size: file.size,
+              doc_type: ext || "file",
+              is_image: Boolean(isImg),
+              previewUrl: null,
+              status: "FAILED",
+              stage: "uploading",
+              category: "oversized_file",
+              error: formatOversizedFileError(file.size),
+            }]);
+          });
+          return;
+        }
+        var previewUrl = isImg ? URL.createObjectURL(file) : null;
+        setAttachments(function (prev) {
+          return prev.concat([{
+            tempId: tempId,
+            rawFile: file,
+            filename: file.name,
+            size: file.size,
+            doc_type: isImg ? "image" : (file.name.split(".").pop() || "").toLowerCase(),
+            is_image: Boolean(isImg),
+            previewUrl: previewUrl,
+            status: "UPLOADING",
+            stage: "uploading",
+            error: null,
+          }]);
+        });
+        try {
+          var res = await uploadRagDocument(file, "chat_attachment");
+          setAttachments(function (prev) {
+            return prev.map(function (a) {
+              if (a.tempId !== tempId) return a;
+              return Object.assign({}, a, {
+                id: res.id,
+                status: "READY",
+                stage: "ready",
+                chunks: res.chunks,
+                is_image: res.is_image,
+                ocr_text: res.ocr_text,
+                visual_description: res.visual_description,
+                image_type: res.image_type,
+              });
+            });
+          });
+        } catch (err) {
+          setAttachments(function (prev) {
+            return prev.map(function (a) {
+              if (a.tempId !== tempId) return a;
+              return Object.assign({}, a, {
+                status: "FAILED",
+                stage: (err && err.stage) || "uploading",
+                category: (err && err.category) || "upload_error",
+                error: formatUploadError(err, "Upload failed"),
+              });
+            });
+          });
+        }
+      })(fileList[i]);
+    }
+  }
+
+  function removeAttachment(tempId) {
+    setAttachments(function (prev) { return prev.filter(function (a) { return a.tempId !== tempId; }); });
+  }
+
+  function retryAttachment(tempId) {
+    var att = attachments.find(function (a) { return a.tempId === tempId; });
+    if (!att || !att.rawFile) return;
+    removeAttachment(tempId);
+    processFiles([att.rawFile]);
+  }
+
+  useEffect(function () {
+    try {
+      if (String(query || "").trim()) {
+        sessionStorage.setItem("atlas_draft_prompt", JSON.stringify({
+          text: query,
+          mode: selectedMode,
+          model: selectedModel,
+        }));
+      } else {
+        sessionStorage.removeItem("atlas_draft_prompt");
+      }
+    } catch (e) {}
+  }, [query, selectedMode, selectedModel]);
+
+  useEffect(function () {
+    try {
+      if (sessionStorage.getItem("atlas_restore_focus") === "1") {
+        sessionStorage.removeItem("atlas_restore_focus");
+        if (textareaRef.current) textareaRef.current.focus();
+      }
+    } catch (e) {}
+  }, []);
 
   var inputHeightState = useState(24);
   var inputHeight = inputHeightState[0];
   var setInputHeight = inputHeightState[1];
 
-  var modeState = useState("thinking");
+  var modeState = useState(function () {
+    try {
+      var saved = localStorage.getItem("atlas-mode");
+      if (saved === "auto" || saved === "thinking" || saved === "fast") return saved;
+    } catch (e) {}
+    return "auto";
+  });
   var selectedMode = modeState[0];
-  var setSelectedMode = modeState[1];
+  var setSelectedMode = function (nextMode) {
+    modeState[1](nextMode);
+    try { localStorage.setItem("atlas-mode", nextMode); } catch (e) {}
+  };
+
+  useEffect(function () {
+    function handleOutsideClick(e) {
+      if (e.target && typeof e.target.closest === "function" && e.target.closest("[data-atlas-dropdown]")) {
+        return;
+      }
+      setModeMenuOpen(false);
+      setModelMenuOpen(false);
+    }
+    function handleEscape(e) {
+      if (e.key === "Escape") {
+        setModeMenuOpen(false);
+        setModelMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("keydown", handleEscape);
+    return function () {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, []);
 
   var modeMenuState = useState(false);
   var modeMenuOpen = modeMenuState[0];
   var setModeMenuOpen = modeMenuState[1];
 
-  var modelState = useState("Atlas Research (Gen-4 Local)");
-  var selectedModel = modelState[0];
-  var setSelectedModel = modelState[1];
+  var modelState = useState(propSelectedModel || "Atlas Research (Gen-4 Local)");
+  var localSelectedModel = modelState[0];
+  var setLocalSelectedModel = modelState[1];
+  var selectedModel = propSelectedModel || localSelectedModel;
+  function setSelectedModel(nextModel) {
+    setLocalSelectedModel(nextModel);
+    if (typeof onSelectModel === "function") {
+      onSelectModel(nextModel);
+    }
+  }
 
   var modelMenuState = useState(false);
   var modelMenuOpen = modelMenuState[0];
   var setModelMenuOpen = modelMenuState[1];
 
+  var greetingBandState = useState(function () {
+    return getGreetingBand(new Date().getHours());
+  });
+  var greetingBand = greetingBandState[0];
+  var setGreetingBand = greetingBandState[1];
+
+  var greetingWordsState = useState(function () {
+    return pickTimeGreeting(getGreetingBand(new Date().getHours()));
+  });
+  var greetingWords = greetingWordsState[0];
+  var setGreetingWords = greetingWordsState[1];
+
+  useEffect(function () {
+    var intervalId = setInterval(function () {
+      var nextBand = getGreetingBand(new Date().getHours());
+      if (nextBand !== greetingBand) {
+        setGreetingBand(nextBand);
+        setGreetingWords(pickTimeGreeting(nextBand));
+      }
+    }, 60000);
+    return function () {
+      clearInterval(intervalId);
+    };
+  }, [greetingBand]);
   var phraseIdxState = useState(0);
   var phraseIdx = phraseIdxState[0];
   var setPhraseIdx = phraseIdxState[1];
@@ -193,29 +559,70 @@ export default function AtlasHomeScreen(props) {
     setInputHeight(nextHeight);
   }
 
-  function handleSend(e) {
+  function handleSend(e, overridePrompt) {
     if (e && typeof e.preventDefault === "function") {
       e.preventDefault();
     }
-    var trimmed = String(query || "").trim();
-    if (!trimmed) {
-      if (typeof onLogIn === "function") {
+    var trimmed = String(overridePrompt != null ? overridePrompt : (query || "")).trim();
+    var hasInFlight = attachments.some(function (a) {
+      return a.status === "UPLOADING" || a.status === "EXTRACTING" || a.status === "INDEXING" || a.status === "STORING";
+    });
+    var hasFailed = attachments.some(function (a) { return a.status === "FAILED"; });
+    if (hasFailed) {
+      setAttachmentNotice("Please retry or remove the failed attachment before sending.");
+      return;
+    }
+    if (hasInFlight) {
+      pendingSendRef.current = trimmed || "__ATT_ONLY__";
+      setAttachmentNotice("Waiting for attachment to finish processing…");
+      return;
+    }
+    var readyAttachments = attachments.filter(function (a) { return a.status === "READY"; });
+    if (!trimmed && readyAttachments.length === 0) {
+      if (!currentUser && typeof onLogIn === "function") {
         onLogIn();
+      } else if (textareaRef.current) {
+        textareaRef.current.focus();
       }
       return;
     }
+    var effectivePrompt = trimmed === "__ATT_ONLY__" ? "" : trimmed;
+    var finalPrompt = effectivePrompt || ("Analyze attached " + readyAttachments.map(function (a) { return a.filename; }).join(", "));
+    var cleanAttachments = readyAttachments.map(function (a) {
+      return {
+        document_id: a.id || a.document_id,
+        id: a.id || a.document_id,
+        filename: a.filename || a.name || "document",
+        doc_type: a.doc_type,
+        is_image: Boolean(a.is_image),
+        workflow: a.workflow || "chat_attachment",
+      };
+    });
+    if (isListening) {
+      stopListening();
+    }
     if (typeof onSubmitQuery === "function") {
-      onSubmitQuery(trimmed, {
-        deepResearch: selectedMode === "thinking",
-        mode: selectedMode,
-        model: selectedModel,
-      });
+      onSubmitQuery(
+        finalPrompt,
+        function () {
+          if (currentUser) {
+            try { sessionStorage.removeItem("atlas_draft_prompt"); } catch (err) {}
+            setAttachments([]);
+            setAttachmentNotice("");
+          }
+        },
+        {
+          deepResearch: selectedMode === "thinking",
+          mode: selectedMode,
+          model: selectedModel,
+          attachments: cleanAttachments,
+        }
+      );
     } else if (typeof onLogIn === "function") {
       onLogIn();
     }
   }
 
-  var greetingWords = getGreetingWords();
   var typedPlaceholder = (PHRASES[phraseIdx] || "").slice(0, charIdx);
   var currentModeObj = MODE_OPTIONS.find(function (m) { return m.id === selectedMode; }) || MODE_OPTIONS[1];
   var currentModelObj = MODEL_OPTIONS.find(function (m) { return m.id === selectedModel; }) || MODEL_OPTIONS[0];
@@ -317,14 +724,15 @@ export default function AtlasHomeScreen(props) {
           zIndex: 2,
         }}
       >
-        <div style={{ position: "relative" }}>
-          <motion.button
-            type="button"
-            whileHover={{ y: -1, backgroundColor: "rgba(0,0,0,0.035)" }}
-            onClick={function () {
-              setModelMenuOpen(!modelMenuOpen);
-              setModeMenuOpen(false);
-            }}
+        <div style={{ position: "relative", display: "flex", alignItems: "center", gap: 8 }}>
+          <div data-atlas-dropdown="true" style={{ position: "relative" }}>
+            <motion.button
+              type="button"
+              whileHover={{ y: -1, backgroundColor: "rgba(0,0,0,0.035)" }}
+              onClick={function () {
+                setModelMenuOpen(!modelMenuOpen);
+                setModeMenuOpen(false);
+              }}
             style={{
               border: "none",
               background: "transparent",
@@ -337,38 +745,6 @@ export default function AtlasHomeScreen(props) {
               fontFamily: TOKENS.sans,
             }}
           >
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(3, 9px)",
-                gap: 3,
-              }}
-            >
-              {LOGO_TILES.map(function (tileColor, i) {
-                return (
-                  <div key={i} style={{ width: 9, height: 9 }}>
-                    <motion.div
-                      animate={{
-                        scale: [1, 0.72, 1],
-                        opacity: [1, 0.5, 1],
-                      }}
-                      transition={{
-                        duration: 2.6,
-                        repeat: Infinity,
-                        ease: "easeInOut",
-                        delay: i * 0.35,
-                      }}
-                      style={{
-                        width: 9,
-                        height: 9,
-                        backgroundColor: tileColor,
-                        borderRadius: 1,
-                      }}
-                    />
-                  </div>
-                );
-              })}
-            </div>
             <span
               style={{
                 fontSize: 15.5,
@@ -453,52 +829,55 @@ export default function AtlasHomeScreen(props) {
               })}
             </div>
           )}
+          </div>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <motion.button
-            type="button"
-            whileHover={{ y: -1 }}
-            whileTap={{ scale: 0.97 }}
-            onClick={function () {
-              if (typeof onLogIn === "function") onLogIn();
-            }}
-            style={{
-              backgroundColor: TOKENS.ink,
-              color: TOKENS.yellow,
-              fontSize: 13,
-              fontWeight: 600,
-              borderRadius: 999,
-              padding: "9px 20px",
-              border: "none",
-              cursor: "pointer",
-              fontFamily: TOKENS.sans,
-            }}
-          >
-            Log in
-          </motion.button>
-          <motion.button
-            type="button"
-            whileHover={{ y: -1, backgroundColor: TOKENS.card }}
-            whileTap={{ scale: 0.97 }}
-            onClick={function () {
-              if (typeof onSignUp === "function") onSignUp();
-            }}
-            style={{
-              backgroundColor: "transparent",
-              border: "1px solid " + TOKENS.line,
-              color: TOKENS.ink,
-              fontSize: 13,
-              fontWeight: 500,
-              borderRadius: 999,
-              padding: "9px 20px",
-              cursor: "pointer",
-              fontFamily: TOKENS.sans,
-            }}
-          >
-            Sign up
-          </motion.button>
-        </div>
+        {!currentUser && (
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <motion.button
+              type="button"
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.97 }}
+              onClick={function () {
+                if (typeof onLogIn === "function") onLogIn();
+              }}
+              style={{
+                backgroundColor: TOKENS.ink,
+                color: TOKENS.yellow,
+                fontSize: 13,
+                fontWeight: 600,
+                borderRadius: 999,
+                padding: "9px 20px",
+                border: "none",
+                cursor: "pointer",
+                fontFamily: TOKENS.sans,
+              }}
+            >
+              Log in
+            </motion.button>
+            <motion.button
+              type="button"
+              whileHover={{ y: -1, backgroundColor: TOKENS.card }}
+              whileTap={{ scale: 0.97 }}
+              onClick={function () {
+                if (typeof onSignUp === "function") onSignUp();
+              }}
+              style={{
+                backgroundColor: "transparent",
+                border: "1px solid " + TOKENS.line,
+                color: TOKENS.ink,
+                fontSize: 13,
+                fontWeight: 500,
+                borderRadius: 999,
+                padding: "9px 20px",
+                cursor: "pointer",
+                fontFamily: TOKENS.sans,
+              }}
+            >
+              Sign up
+            </motion.button>
+          </div>
+        )}
       </header>
 
       {/* CENTER */}
@@ -581,6 +960,19 @@ export default function AtlasHomeScreen(props) {
             position: "relative",
           }}
         >
+          <input
+            type="file"
+            ref={fileInputRef}
+            multiple
+            accept=".pdf,.docx,.txt,.md,.json,.csv,.tsv,.xlsx,.pptx,.png,.jpg,.jpeg,.webp,.gif,.py,.js,.ts,.html,.xml"
+            style={{ display: "none" }}
+            onChange={function (e) {
+              if (e.target.files && e.target.files.length > 0) {
+                processFiles(e.target.files);
+              }
+              e.target.value = "";
+            }}
+          />
           <form
             onSubmit={handleSend}
             onMouseEnter={function (e) {
@@ -591,16 +983,40 @@ export default function AtlasHomeScreen(props) {
             }}
             style={{
               display: "flex",
-              alignItems: isMultiline ? "flex-end" : "center",
+              flexDirection: "column",
+              gap: attachments.length > 0 ? 6 : 0,
               backgroundColor: TOKENS.card,
               border: "1px solid " + TOKENS.line,
-              borderRadius: isMultiline ? 24 : 999,
-              padding: isMultiline ? "12px 10px 12px 14px" : "8px 8px 8px 14px",
+              borderRadius: (isMultiline || attachments.length > 0) ? 24 : 999,
+              padding: (isMultiline || attachments.length > 0) ? "12px 10px 10px 14px" : "8px 8px 8px 14px",
               boxShadow: "0 10px 34px rgba(20,18,10,0.07)",
               transition: "border-color 180ms ease, border-radius 180ms ease",
               boxSizing: "border-box",
             }}
           >
+            {attachments.length > 0 && (
+              <div style={{ width: "100%", paddingRight: 4 }}>
+                <AttachmentArea
+                  compact
+                  attachments={attachments}
+                  onRemove={removeAttachment}
+                  onRetry={retryAttachment}
+                  onImageClick={setPreviewImage}
+                />
+                {attachmentNotice && (
+                  <div style={{ fontSize: 12, color: TOKENS.amber, paddingTop: 2 }}>
+                    {attachmentNotice}
+                  </div>
+                )}
+              </div>
+            )}
+            <div
+              style={{
+                display: "flex",
+                alignItems: isMultiline ? "flex-end" : "center",
+                width: "100%",
+              }}
+            >
             {/* a) "+" button */}
             <motion.button
               type="button"
@@ -609,7 +1025,11 @@ export default function AtlasHomeScreen(props) {
               whileTap={{ scale: 0.92 }}
               transition={{ type: "spring", stiffness: 360, damping: 20 }}
               onClick={function () {
-                if (typeof onLogIn === "function") onLogIn();
+                if (fileInputRef.current) {
+                  fileInputRef.current.click();
+                } else if (!currentUser && typeof onLogIn === "function") {
+                  onLogIn();
+                }
               }}
               style={{
                 width: 28,
@@ -674,6 +1094,7 @@ export default function AtlasHomeScreen(props) {
                 </div>
               )}
               <textarea
+                ref={textareaRef}
                 rows={1}
                 aria-label="Ask Atlas"
                 value={query}
@@ -704,7 +1125,7 @@ export default function AtlasHomeScreen(props) {
             </div>
 
             {/* c) Mode Selector pill (Auto / Thinking / Fast) */}
-            <div style={{ position: "relative", flexShrink: 0, marginBottom: isMultiline ? 2 : 0 }}>
+            <div data-atlas-dropdown="true" style={{ position: "relative", flexShrink: 0, marginBottom: isMultiline ? 2 : 0 }}>
               <button
                 type="button"
                 aria-haspopup="listbox"
@@ -717,11 +1138,11 @@ export default function AtlasHomeScreen(props) {
                   display: "inline-flex",
                   alignItems: "center",
                   gap: 6,
-                  padding: "6px 11px",
+                  padding: "6px 10px",
                   borderRadius: 999,
-                  backgroundColor: selectedMode === "thinking" ? TOKENS.chip : TOKENS.side,
-                  border: "1px solid " + (selectedMode === "thinking" ? TOKENS.activeBorder : TOKENS.line),
-                  color: TOKENS.ink,
+                  backgroundColor: "transparent",
+                  border: "1px solid transparent",
+                  color: selectedMode === "thinking" ? TOKENS.ink : TOKENS.ink2,
                   fontSize: 12.5,
                   fontWeight: 500,
                   cursor: "pointer",
@@ -795,31 +1216,60 @@ export default function AtlasHomeScreen(props) {
               )}
             </div>
 
-            {/* d) Send button */}
-            <motion.button
-              type="submit"
-              aria-label="Send"
-              whileHover={{ scale: 1.08 }}
-              whileTap={{ scale: 0.92 }}
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: "50%",
-                backgroundColor: TOKENS.ink,
-                border: "none",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                cursor: "pointer",
-                marginLeft: 6,
-                flexShrink: 0,
-              }}
-            >
-              <IconArrowUp size={15} color={TOKENS.yellow} />
-            </motion.button>
+            {/* d) Qwen-style Voice (when empty) -> Send (when typing/attached) button */}
+            {(function () {
+              var hasDraftOrAttachment = Boolean((query && query.trim()) || attachments.length > 0);
+              var showSend = hasDraftOrAttachment && !isListening;
+              return (
+                <motion.button
+                  type={showSend ? "submit" : "button"}
+                  onClick={showSend ? undefined : toggleListening}
+                  aria-label={isListening ? "Stop voice input" : (showSend ? "Send" : "Voice input")}
+                  title={isListening ? "Stop listening" : (showSend ? "Send (Enter)" : "Click to speak")}
+                  whileHover={{ scale: 1.08 }}
+                  whileTap={{ scale: 0.92 }}
+                  style={{
+                    width: 36,
+                    height: 36,
+                    borderRadius: "50%",
+                    backgroundColor: isListening ? "#F15A3A" : TOKENS.ink,
+                    border: "none",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                    marginLeft: 6,
+                    flexShrink: 0,
+                    boxShadow: isListening ? "0 0 0 4px rgba(241,90,58,0.22)" : "none",
+                  }}
+                >
+                  {isListening ? (
+                    <span style={{ width: 11, height: 11, borderRadius: 2, backgroundColor: "#FFFFFF", display: "block" }} />
+                  ) : showSend ? (
+                    <IconArrowUp size={15} color={TOKENS.yellow} />
+                  ) : (
+                    <IconVoiceWave size={16} color={TOKENS.yellow} />
+                  )}
+                </motion.button>
+              );
+            })()}
+            </div>
           </form>
+          {speechError && (
+            <div style={{ marginTop: 8, padding: "0 12px", fontSize: 12, color: TOKENS.amber, display: "flex", alignItems: "center", justifyContent: "space-between", fontFamily: TOKENS.sans }}>
+              <span>{speechError}</span>
+              <button
+                type="button"
+                onClick={function () { setSpeechError(""); }}
+                style={{ background: "none", border: "none", color: TOKENS.ink2, textDecoration: "underline", cursor: "pointer", fontSize: 12 }}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
         </motion.div>
       </main>
+      <ImageLightbox image={previewImage} onClose={function () { setPreviewImage(null); }} />
     </div>
   );
 }

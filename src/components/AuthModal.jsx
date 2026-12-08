@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 export default function AuthModal({
   isOpen = false,
@@ -16,17 +16,24 @@ export default function AuthModal({
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const previousFocusRef = useRef(null);
+  const emailInputRef = useRef(null);
 
   useEffect(() => {
     if (!isOpen && !asPage) return;
+    previousFocusRef.current = document.activeElement;
     setMode(initialMode || 'signin');
     setError('');
+    setTimeout(() => { emailInputRef.current?.focus(); }, 0);
   }, [isOpen, asPage, initialMode]);
 
   useEffect(() => {
     if (!isOpen || asPage) return undefined;
     const onKey = (e) => {
-      if (e.key === 'Escape') onClose?.();
+      if (e.key === 'Escape') {
+        onClose?.();
+        previousFocusRef.current?.focus?.();
+      }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -170,8 +177,10 @@ export default function AuthModal({
             Email
           </label>
           <input
+            ref={emailInputRef}
             id="atlas-auth-email"
             type="email"
+            autoFocus={mode !== 'signup'}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@example.com"

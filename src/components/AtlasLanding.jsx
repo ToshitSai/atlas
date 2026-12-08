@@ -3,12 +3,12 @@ import { motion, AnimatePresence } from 'framer-motion';
 import ProgressiveMarkdown from './ProgressiveMarkdown';
 import AtlasLogo from './AtlasLogo';
 import { uploadRagDocument } from '../api';
+import { MAX_UPLOAD_FILE_BYTES, formatOversizedFileError, formatUploadError } from '../utils/uploadLimits';
 import ImageLightbox from './ImageLightbox';
 import AttachmentArea from './AttachmentArea';
 import ActivityTimeline from './ActivityTimeline';
 import SourceCards from './SourceCards';
 import ResponseActions from './ResponseActions';
-import ModelSelectorDropdown from './ModelSelectorDropdown';
 
 // ============================================================================
 // DESIGN SYSTEM TOKENS
@@ -87,6 +87,19 @@ function IconMicroscope({ size = 16, style = {} }) {
   );
 }
 
+const MODE_OPTIONS = [
+  { id: 'auto', label: 'Auto', desc: 'Balanced reasoning & evidence' },
+  { id: 'thinking', label: 'Thinking', desc: 'Deep multi-step synthesis' },
+  { id: 'fast', label: 'Fast', desc: 'Quick direct responses' },
+];
+
+const MODEL_OPTIONS = [
+  { id: 'Atlas Research (Gen-4 Local)', label: 'Atlas Research Gen-4' },
+  { id: 'Atlas Large', label: 'Atlas Large' },
+  { id: 'Atlas Balanced', label: 'Atlas Balanced' },
+  { id: 'Atlas Fast', label: 'Atlas Fast' },
+];
+
 // ============================================================================
 // MAIN COMPONENT
 // ============================================================================
@@ -112,7 +125,9 @@ export default function AtlasLanding({
   backendConnected,
   connectionState,
   errorFeedback,
-  greeting
+  greeting,
+  selectedModel: propSelectedModel,
+  onSelectModel
 }) {
   const greetingMain = typeof greeting === 'string'
     ? greeting
@@ -123,26 +138,58 @@ export default function AtlasLanding({
   const [isDeepResearch, setIsDeepResearch] = useState(() => {
     try { return localStorage.getItem('atlas-deep-research') === '1'; } catch { return false; }
   });
-  const [selectedModel, setSelectedModel] = useState(() => {
+  const [mode, setMode] = useState(() => {
     try {
-      const saved = localStorage.getItem('atlas-model');
-      if (saved && saved !== 'Atlas Large') return saved;
-      return 'Atlas Research (Gen-4 Local)';
+      const savedMode = localStorage.getItem('atlas-mode');
+      if (savedMode === 'auto' || savedMode === 'thinking' || savedMode === 'fast') return savedMode;
+      return localStorage.getItem('atlas-deep-research') === '1' ? 'thinking' : 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+  const [modeOpen, setModeOpen] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [localSelectedModel, setLocalSelectedModel] = useState(() => {
+    try {
+      return localStorage.getItem('atlas-model') || 'Atlas Research (Gen-4 Local)';
     } catch {
       return 'Atlas Research (Gen-4 Local)';
     }
   });
+  const selectedModel = propSelectedModel || localSelectedModel;
+  const handleSelectModel = (m) => {
+    setLocalSelectedModel(m);
+    if (onSelectModel) onSelectModel(m);
+    setModelMenuOpen(false);
+  };
   const [attachments, setAttachments] = useState([]);
+  const [attachmentNotice, setAttachmentNotice] = useState('');
+  const pendingSendRef = useRef(null);
   const [isDragging, setIsDragging] = useState(false);
   const [previewImage, setPreviewImage] = useState(null);
+  const modeMenuRef = useRef(null);
+  const modelMenuRef = useRef(null);
+
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (modeMenuRef.current && !modeMenuRef.current.contains(e.target)) {
+        setModeOpen(false);
+      }
+      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target)) {
+        setModelMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
 
   useEffect(() => {
     try { localStorage.setItem('atlas-model', selectedModel); } catch {}
   }, [selectedModel]);
 
   useEffect(() => {
-    try { localStorage.setItem('atlas-deep-research', isDeepResearch ? '1' : '0'); } catch {}
-  }, [isDeepResearch]);
+    try { localStorage.setItem('atlas-mode', mode); } catch {}
+  }, [mode]);
 
   const hasConversation = conversationTurns.length > 0;
   const scrollRef = useRef(null);
@@ -198,7 +245,6 @@ export default function AtlasLanding({
       // Pre-validation: Check for unsupported videos or legacy binary formats
       const isVideo = ['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv', 'm4v', 'flv'].includes(ext);
       const isLegacyOffice = ['doc', 'xls', 'ppt'].includes(ext);
-      const MAX_CLIENT_BYTES = 4.5 * 1024 * 1024; // 4.5 MB Vercel Serverless payload ceiling
 
       if (isVideo) {
         setAttachments((prev) => [...prev, {
@@ -237,8 +283,7 @@ export default function AtlasLanding({
         continue;
       }
 
-      if (file.size > MAX_CLIENT_BYTES) {
-        const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+      if (file.size > MAX_UPLOAD_FILE_BYTES) {
         setAttachments((prev) => [...prev, {
           tempId,
           rawFile: file,
@@ -251,7 +296,7 @@ export default function AtlasLanding({
           status: 'FAILED',
           stage: 'uploading',
           category: 'oversized_file',
-          error: `File size (${sizeMb} MB) exceeds maximum upload limit of 4.5 MB.`,
+          error: formatOversizedFileError(file.size),
         }]);
         continue;
       }
@@ -302,7 +347,7 @@ export default function AtlasLanding({
       } catch (err) {
         clearTimeout(tExtract); clearTimeout(tIndex); clearTimeout(tStore);
         const stage = err.stage || 'uploading';
-        const errorMsg = err.detail || err.message || 'Upload failed';
+        const errorMsg = formatUploadError(err, 'Upload failed');
         setAttachments((prev) => prev.map((a) => {
           if (a.tempId === tempId) {
             return {
@@ -361,7 +406,7 @@ export default function AtlasLanding({
     } catch (err) {
       clearTimeout(tExtract); clearTimeout(tIndex); clearTimeout(tStore);
       const stage = err.stage || 'uploading';
-      const errorMsg = err.detail || err.message || 'Retry failed';
+      const errorMsg = formatUploadError(err, 'Retry failed');
       setAttachments((prev) => prev.map((a) => {
         if (a.tempId === tempId) {
           return {
@@ -396,8 +441,36 @@ export default function AtlasLanding({
     setAttachments((prev) => prev.filter((a) => a.tempId !== tempId));
   };
 
-  const handleSend = (text) => {
-    const prompt = (text || inputText).trim();
+  useEffect(() => {
+    if (!pendingSendRef.current) return;
+    const hasInFlight = attachments.some((a) => ['UPLOADING', 'EXTRACTING', 'INDEXING', 'STORING'].includes(a.status));
+    if (hasInFlight) return;
+    const hasFailed = attachments.some((a) => a.status === 'FAILED');
+    if (hasFailed) {
+      pendingSendRef.current = null;
+      setAttachmentNotice('Please retry or remove the failed attachment before sending.');
+      return;
+    }
+    const queued = pendingSendRef.current;
+    pendingSendRef.current = null;
+    setAttachmentNotice('');
+    handleSend(queued === '__ATT_ONLY__' ? '' : queued, true);
+  }, [attachments]);
+
+  const handleSend = (text, fromQueue = false) => {
+    if (isPending) return;
+    const prompt = (fromQueue ? (text || '') : (text || inputText)).trim();
+    const hasInFlight = attachments.some((a) => ['UPLOADING', 'EXTRACTING', 'INDEXING', 'STORING'].includes(a.status));
+    const hasFailed = attachments.some((a) => a.status === 'FAILED');
+    if (hasFailed) {
+      setAttachmentNotice('Please retry or remove the failed attachment before sending.');
+      return;
+    }
+    if (hasInFlight) {
+      pendingSendRef.current = prompt || '__ATT_ONLY__';
+      setAttachmentNotice('Waiting for attachment to finish processing…');
+      return;
+    }
     const readyAttachments = attachments.filter((a) => a.status === 'READY');
     if (!prompt && readyAttachments.length === 0) return;
 
@@ -419,13 +492,11 @@ export default function AtlasLanding({
         finalPrompt,
         () => {
           setInputText('');
-          setAttachments([]);
+          setAttachments((prev) => prev.filter((a) => a.status !== 'READY'));
         },
-        { deepResearch: isDeepResearch, model: selectedModel, attachments: cleanAttachments }
+        { deepResearch: mode === 'thinking', mode, model: selectedModel, attachments: cleanAttachments }
       );
     }
-    setInputText('');
-    setAttachments([]);
   };
 
   return (
@@ -458,6 +529,99 @@ export default function AtlasLanding({
           justifyContent: hasConversation ? 'flex-start' : 'center'
         }}
       >
+        {/* Top bar with model selector (matching AtlasHomeScreen) */}
+        {hasConversation && (
+          <div
+            style={{
+              width: '100%',
+              padding: '12px 20px 4px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'flex-start',
+              flexShrink: 0,
+              zIndex: 15,
+            }}
+          >
+            <div ref={modelMenuRef} style={{ position: 'relative' }}>
+              <button
+                type="button"
+                onClick={() => setModelMenuOpen((o) => !o)}
+                disabled={isPending}
+                aria-label="Select model"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '6px 10px',
+                  borderRadius: '10px',
+                  border: '1px solid transparent',
+                  backgroundColor: modelMenuOpen ? 'var(--surface-hover, rgba(13,12,10,0.05))' : 'transparent',
+                  color: 'var(--text-main, #0D0C0A)',
+                  fontSize: '14px',
+                  fontWeight: 600,
+                  cursor: isPending ? 'not-allowed' : 'pointer',
+                  opacity: isPending ? 0.6 : 1,
+                  transition: 'background-color 0.15s ease',
+                }}
+              >
+                <span>{(MODEL_OPTIONS.find((m) => m.id === selectedModel) || MODEL_OPTIONS[0]).label}</span>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.65 }}>
+                  <polyline points="6 9 12 15 18 9" />
+                </svg>
+              </button>
+              {modelMenuOpen && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 'calc(100% + 6px)',
+                    left: 0,
+                    minWidth: '220px',
+                    backgroundColor: 'var(--surface, #FFFFFF)',
+                    border: '1px solid var(--border-subtle, #E9E7E1)',
+                    borderRadius: '14px',
+                    boxShadow: '0 12px 32px rgba(20, 18, 10, 0.12)',
+                    padding: '6px',
+                    zIndex: 60,
+                  }}
+                >
+                  {MODEL_OPTIONS.map((opt) => {
+                    const active = opt.id === selectedModel;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleSelectModel(opt.id)}
+                        style={{
+                          width: '100%',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '8px 10px',
+                          borderRadius: '9px',
+                          border: 'none',
+                          backgroundColor: active ? 'var(--surface-hover, #F5F3EE)' : 'transparent',
+                          color: 'var(--text-main, #0D0C0A)',
+                          fontSize: '13.5px',
+                          fontWeight: active ? 600 : 500,
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                        }}
+                      >
+                        <span>{opt.label}</span>
+                        {active && (
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                            <polyline points="20 6 9 17 4 12" />
+                          </svg>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Scroll Area */}
         <div
           ref={scrollRef}
@@ -587,11 +751,11 @@ export default function AtlasLanding({
               maxWidth: '760px',
               minHeight: '0',
               height: 'auto',
-              backgroundColor: TOKENS.colors.card,
-              border: `1px solid ${isDragging ? TOKENS.colors.amber : TOKENS.colors.line}`,
-              borderRadius: '28px',
-              boxShadow: isDragging ? '0 8px 30px rgba(245, 158, 11, 0.15)' : '0 4px 20px rgba(0,0,0,0.06)',
-              padding: '14px 18px',
+              backgroundColor: 'var(--surface, #FFFFFF)',
+              border: `1px solid ${isDragging ? TOKENS.colors.amber : 'var(--border-subtle, #E9E7E1)'}`,
+              borderRadius: '24px',
+              boxShadow: isDragging ? '0 8px 30px rgba(245, 158, 11, 0.15)' : '0 10px 34px rgba(20, 18, 10, 0.07)',
+              padding: '14px 16px 12px 18px',
               pointerEvents: 'auto',
               display: 'flex',
               flexDirection: 'column',
@@ -611,12 +775,19 @@ export default function AtlasLanding({
 
             {/* Modern Attachment Area with Thumbnails */}
             {attachments.length > 0 && (
-              <AttachmentArea
-                attachments={attachments}
-                onRemove={removeAttachment}
-                onRetry={retryAttachment}
-                onImageClick={setPreviewImage}
-              />
+              <>
+                <AttachmentArea
+                  attachments={attachments}
+                  onRemove={removeAttachment}
+                  onRetry={retryAttachment}
+                  onImageClick={setPreviewImage}
+                />
+                {attachmentNotice && (
+                  <div style={{ width: '100%', fontSize: '12px', color: TOKENS.amber, paddingBottom: '2px' }}>
+                    {attachmentNotice}
+                  </div>
+                )}
+              </>
             )}
 
             {/* Input Textarea */}
@@ -651,10 +822,10 @@ export default function AtlasLanding({
               }}
             />
 
-            {/* Action Bar: [ + ] [ ● Atlas Research (Gen-4) ▾ ] [ ✧ Deep Research ] ... [ Send/Stop ] */}
+            {/* Action Bar: [ + ] [ Auto ▾ ] ... [ Send/Stop ] */}
             <div className="atlas-composer-controls" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', width: '100%', flexShrink: 0, position: 'relative' }}>
-              <div className="atlas-composer-actions-left" style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flexWrap: 'wrap' }}>
-                {/* 1. Attachment Button: circular/softly rounded, plus icon only, tooltip "Attach files" */}
+              <div className="atlas-composer-actions-left" style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0, flexWrap: 'wrap' }}>
+                {/* 1. Attachment Button */}
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -668,59 +839,111 @@ export default function AtlasLanding({
                     minWidth: '32px',
                     minHeight: '32px',
                     borderRadius: '50%',
-                    border: `1px solid ${TOKENS.colors.line}`,
-                    backgroundColor: 'var(--surface, transparent)',
+                    border: '1px solid transparent',
+                    backgroundColor: 'transparent',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     cursor: isPending ? 'not-allowed' : 'pointer',
                     opacity: isPending ? 0.5 : 1,
-                    transition: 'all 0.15s ease',
+                    transition: 'background-color 0.15s ease',
                     flexShrink: 0,
                     padding: 0,
-                    color: 'var(--text-body, #c0c2cb)',
+                    color: 'var(--text-secondary, #5C5953)',
                   }}
                 >
-                  <IconPlus size={16} style={{ color: 'inherit' }} />
+                  <IconPlus size={17} style={{ color: 'inherit' }} />
                 </button>
 
-                {/* 2. Model Selector Dropdown: [ ● Atlas Research (Gen-4) ▾ ] */}
-                <ModelSelectorDropdown
-                  selectedModel={selectedModel}
-                  onSelectModel={setSelectedModel}
-                  disabled={isPending}
-                />
+                {/* 2. Mode Dropdown Pill: Auto / Thinking / Fast (transparent background) */}
+                <div ref={modeMenuRef} style={{ position: 'relative' }}>
+                  <button
+                    type="button"
+                    onClick={() => setModeOpen((o) => !o)}
+                    disabled={isPending}
+                    aria-label="Select reasoning mode"
+                    aria-expanded={modeOpen}
+                    style={{
+                      height: '32px',
+                      borderRadius: '999px',
+                      padding: '0 10px',
+                      border: '1px solid transparent',
+                      backgroundColor: modeOpen ? 'var(--surface-hover, rgba(13,12,10,0.05))' : 'transparent',
+                      color: mode === 'thinking' ? '#B45309' : 'var(--text-main, #0D0C0A)',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      cursor: isPending ? 'not-allowed' : 'pointer',
+                      transition: 'background-color 0.15s ease',
+                      opacity: isPending ? 0.5 : 1,
+                      fontSize: '13.5px',
+                      fontWeight: 500,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <IconMicroscope size={15} />
+                    <span>{(MODE_OPTIONS.find((m) => m.id === mode) || MODE_OPTIONS[0]).label}</span>
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.65 }}>
+                      <polyline points="6 9 12 15 18 9" />
+                    </svg>
+                  </button>
 
-                {/* 3. Deep Research Toggle Button: [ ✧ Deep Research ] */}
-                <button
-                  type="button"
-                  onClick={() => setIsDeepResearch(!isDeepResearch)}
-                  aria-label="Deep Research"
-                  aria-pressed={isDeepResearch}
-                  title={isDeepResearch ? "Deep Research active (multi-step evidence synthesis)" : "Enable Deep Research"}
-                  disabled={isPending}
-                  className={`atlas-deep-research-btn ${isDeepResearch ? 'active' : ''}`}
-                  style={{
-                    height: '32px',
-                    borderRadius: '999px',
-                    padding: '0 11px',
-                    border: `1px solid ${isDeepResearch ? 'rgba(245, 158, 11, 0.45)' : TOKENS.colors.line}`,
-                    backgroundColor: isDeepResearch ? 'rgba(245, 158, 11, 0.12)' : 'var(--surface, transparent)',
-                    color: isDeepResearch ? '#fbbf24' : 'var(--text-body, #c0c2cb)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '5px',
-                    cursor: isPending ? 'not-allowed' : 'pointer',
-                    transition: 'all 0.15s ease',
-                    opacity: isPending ? 0.5 : 1,
-                    fontSize: '12px',
-                    fontWeight: 500,
-                    flexShrink: 0,
-                  }}
-                >
-                  <span style={{ fontSize: '13px', lineHeight: 1, color: isDeepResearch ? '#fbbf24' : 'var(--text-muted, #8b8d96)' }}>✧</span>
-                  <span className="atlas-research-label">Deep Research</span>
-                </button>
+                  {modeOpen && (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        bottom: 'calc(100% + 8px)',
+                        left: 0,
+                        minWidth: '220px',
+                        backgroundColor: 'var(--surface, #FFFFFF)',
+                        border: '1px solid var(--border-subtle, #E9E7E1)',
+                        borderRadius: '14px',
+                        boxShadow: '0 12px 32px rgba(20, 18, 10, 0.12)',
+                        padding: '6px',
+                        zIndex: 60,
+                      }}
+                    >
+                      {MODE_OPTIONS.map((opt) => {
+                        const active = opt.id === mode;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setMode(opt.id);
+                              setIsDeepResearch(opt.id === 'thinking');
+                              setModeOpen(false);
+                            }}
+                            style={{
+                              width: '100%',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: '10px',
+                              padding: '8px 10px',
+                              borderRadius: '9px',
+                              border: 'none',
+                              backgroundColor: active ? 'var(--surface-hover, #F5F3EE)' : 'transparent',
+                              color: 'var(--text-main, #0D0C0A)',
+                              cursor: 'pointer',
+                              textAlign: 'left',
+                            }}
+                          >
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
+                              <span style={{ fontSize: '13.5px', fontWeight: active ? 600 : 500 }}>{opt.label}</span>
+                              <span style={{ fontSize: '11.5px', color: 'var(--text-secondary, #78746C)' }}>{opt.desc}</span>
+                            </div>
+                            {active && (
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                                <polyline points="20 6 9 17 4 12" />
+                              </svg>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Right: Send / Stop Button */}
@@ -732,17 +955,17 @@ export default function AtlasLanding({
                   whileHover={{ scale: 1.05 }}
                   whileTap={{ scale: 0.95 }}
                   style={{
-                    width: '32px',
-                    height: '32px',
-                    minWidth: '32px',
-                    minHeight: '32px',
+                    width: '34px',
+                    height: '34px',
+                    minWidth: '34px',
+                    minHeight: '34px',
                     borderRadius: '50%',
-                    backgroundColor: 'var(--surface-alt)',
-                    border: `1px solid ${TOKENS.colors.line}`,
+                    backgroundColor: '#0D0C0A',
+                    border: 'none',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    color: TOKENS.colors.ink,
+                    color: '#FFD800',
                     cursor: 'pointer',
                     flexShrink: 0,
                     marginLeft: 'auto',
@@ -751,7 +974,7 @@ export default function AtlasLanding({
                   title="Stop generating"
                   aria-label="Stop generating"
                 >
-                  <span style={{ width: '10px', height: '10px', backgroundColor: 'var(--accent-orange, #f97316)', borderRadius: '2px' }} />
+                  <span style={{ width: '10px', height: '10px', backgroundColor: '#FFD800', borderRadius: '2px' }} />
                 </motion.button>
               ) : (
                 <motion.button
@@ -762,22 +985,22 @@ export default function AtlasLanding({
                   whileHover={{ scale: 1.05 }}
                   whileTap={{ scale: 0.95 }}
                   style={{
-                    width: '32px',
-                    height: '32px',
-                    minWidth: '32px',
-                    minHeight: '32px',
+                    width: '34px',
+                    height: '34px',
+                    minWidth: '34px',
+                    minHeight: '34px',
                     borderRadius: '50%',
-                    backgroundColor: TOKENS.colors.ink,
+                    backgroundColor: (inputText.trim() || attachments.filter((a) => a.status === 'READY').length > 0) ? '#0D0C0A' : '#E7E4DC',
                     border: 'none',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    color: 'var(--surface)',
+                    color: (inputText.trim() || attachments.filter((a) => a.status === 'READY').length > 0) ? '#FFD800' : '#9E9A90',
                     cursor: inputText.trim() || attachments.filter((a) => a.status === 'READY').length > 0 ? 'pointer' : 'default',
-                    opacity: inputText.trim() || attachments.filter((a) => a.status === 'READY').length > 0 ? 1 : 0.35,
                     flexShrink: 0,
                     marginLeft: 'auto',
                     padding: 0,
+                    transition: 'background-color 0.15s ease, color 0.15s ease',
                   }}
                   title="Send (Enter)"
                   aria-label="Send"
@@ -892,6 +1115,12 @@ function ConversationThread({
                 </div>
               )}
 
+              {turn.stopped && !turn.isLoading && (
+                <div style={{ fontSize: '12px', color: TOKENS.colors.muted, marginTop: '6px', fontStyle: 'italic' }}>
+                  Generation stopped
+                </div>
+              )}
+
               {turn.error && (
                 <div role="alert" style={{ marginTop: '12px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                   <div style={{ color: '#B42318', fontSize: '13.5px', background: 'rgba(180, 35, 24, 0.08)', padding: '8px 12px', borderRadius: '8px', border: '1px solid rgba(180, 35, 24, 0.2)' }}>
@@ -959,9 +1188,10 @@ function MessageActions({ text, onEdit }) {
   useEffect(() => {
     if (editing) {
       ref.current?.focus();
-      ref.current?.setSelectionRange(draft.length, draft.length);
+      const len = ref.current?.value?.length || 0;
+      ref.current?.setSelectionRange(len, len);
     }
-  }, [editing, draft.length]);
+  }, [editing]);
 
   const copy = async () => {
     try {

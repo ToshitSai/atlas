@@ -60,7 +60,8 @@ export default function SourceCards({
                 const title = typeof rawTitle === 'string' ? rawTitle : (typeof rawTitle === 'object' ? (rawTitle.title || rawTitle.name || JSON.stringify(rawTitle)) : String(rawTitle));
                 const rawDomain = src.domain || (typeof src.url === 'string' ? src.url.replace(/^https?:\/\//, '').split('/')[0] : (isDoc ? 'Document' : isImage ? 'Image' : 'Web'));
                 const domain = typeof rawDomain === 'string' ? rawDomain : String(rawDomain || 'Web');
-                const downloadUrl = src.id ? `/api/files/${src.id}/download` : src.url;
+                const docId = src.document_id || (src.id && String(src.id).length > 4 ? src.id : null);
+                const downloadUrl = docId ? `/api/files/${docId}/download` : src.url;
 
                 return (
                   <div

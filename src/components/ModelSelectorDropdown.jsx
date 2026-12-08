@@ -3,7 +3,7 @@ import React, { useState, useEffect, useRef } from 'react';
 const MODEL_OPTIONS = [
   {
     id: 'Atlas Research (Gen-4 Local)',
-    modelKey: 'qwen3-1.7b-gen4-qlora',
+    modelKey: 'qwen3-1.7b-gen4',
     name: 'Atlas Research (Gen-4)',
     provider: 'Local model',
     desc: 'Specialized scientific planning and experiment analysis.',
@@ -108,7 +108,7 @@ export default function ModelSelectorDropdown({
 
           <div className="space-y-1">
             {MODEL_OPTIONS.map((opt) => {
-              const isSelected = opt.id === selectedModel;
+              const isSelected = opt.id === selectedModel || opt.name === selectedModel;
               return (
                 <button
                   key={opt.id}
@@ -139,11 +139,7 @@ export default function ModelSelectorDropdown({
                     </div>
 
                     <div className="flex items-center gap-1.5 flex-shrink-0 text-[10.5px]">
-                      <span className={`text-[9.5px] uppercase tracking-wider px-1.5 py-0.5 rounded font-medium ${
-                        opt.isLocal
-                          ? 'bg-emerald-500/10 text-emerald-400'
-                          : 'bg-[var(--surface-hover)] text-[var(--text-muted)]'
-                      }`}>
+                      <span className="text-[9.5px] uppercase tracking-wider font-medium text-[var(--text-muted)]">
                         {opt.badge}
                       </span>
                       <span className="text-[10.5px] text-[var(--text-muted)]">

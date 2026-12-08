@@ -943,6 +943,7 @@ export default function AtlasLogin(props) {
                   <IconEnvelope size={15} color={TOKENS.ink3} style={{ flexShrink: 0 }} />
                   <input
                     type="email"
+                    autoFocus
                     aria-label="Email address"
                     value={email}
                     onChange={function (e) {

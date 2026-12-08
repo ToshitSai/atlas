@@ -768,6 +768,8 @@ def route(request_id: str, message: str,
                 decision.requested_provider = "local"
                 if local_configured:
                     order = ["local"] + ([p for p in order if p != "local"] if allow_fallback else [])
+                elif not allow_fallback:
+                    order = []
             elif any(k in norm for k in ("atlas large", "claude", "anthropic")):
                 decision.requested_provider = "anthropic"
                 large_order = [p for p in ["anthropic", "gemini", "openai", "mistral"] if p in order]
@@ -842,6 +844,9 @@ def apply(decision: RoutingDecision) -> None:
     """
     try:
         llm_mod.begin_provider_outcomes()
+        llm_mod.set_generation_task(decision.task)
+        if decision.requested_model:
+            llm_mod.set_selected_provider("auto")
         if decision.provider_order:
             llm_mod.set_provider_preference(decision.provider_order)
     except Exception:
@@ -867,8 +872,9 @@ def finalize(request_id: str, decision: RoutingDecision) -> Dict[str, Any]:
             continue
     succeeded = next((o.get("provider") for o in outcomes if o.get("ok")), None)
     failed_notes = [o.get("note") for o in outcomes if not o.get("ok") and o.get("note")]
-    fallback_attempted = len(outcomes) > 1 or any(o.get("provider") != decision.provider for o in outcomes)
-    fallback_used = bool(succeeded and decision.provider and succeeded != decision.provider)
+    expected_provider = decision.requested_provider or decision.provider
+    fallback_attempted = len(outcomes) > 1 or any(o.get("provider") != expected_provider for o in outcomes)
+    fallback_used = bool(succeeded and expected_provider and succeeded != expected_provider)
     actual_provider = succeeded or decision.provider
     actual_model = model_id_for(actual_provider) if actual_provider != decision.provider else decision.model
     failure_category = failed_notes[-1] if (failed_notes and not succeeded) else None
@@ -881,6 +887,7 @@ def finalize(request_id: str, decision: RoutingDecision) -> Dict[str, Any]:
                 latencyMs=latency_ms)
     try:
         llm_mod.clear_provider_preference()
+        llm_mod.clear_generation_task()
         llm_mod.set_selected_provider("auto")
     except Exception:
         pass

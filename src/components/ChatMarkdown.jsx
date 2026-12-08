@@ -13,12 +13,17 @@ function safeHttpUrl(value) {
   }
 }
 
+function stripThinkTags(text) {
+  return String(text || '').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trimStart();
+}
+
 /**
  * Renders assistant output with a standards-compliant Markdown parser.
  * Raw HTML is deliberately not enabled; links are limited to http(s) and open
  * in a separate tab, so generated or sourced content cannot inject markup.
  */
 function ChatMarkdown({ content }) {
+  const cleaned = stripThinkTags(content);
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
@@ -40,18 +45,28 @@ function ChatMarkdown({ content }) {
             </a>
           ) : <span>{children}</span>;
         },
-        pre: ({ children }) => <>{children}</>,
+        pre: ({ children }) => {
+          const childProps = React.isValidElement(children) ? children.props : null;
+          if (childProps?.className && /language-/.test(childProps.className)) {
+            return <>{children}</>;
+          }
+          return (
+            <pre className="my-3 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-transparent p-3 font-mono text-xs leading-relaxed text-[var(--text-main)]">
+              {children}
+            </pre>
+          );
+        },
         code: ({ children, className }) => <CodeBlock className={className}>{children}</CodeBlock>,
         blockquote: ({ children }) => <blockquote className="border-l-2 border-[var(--accent)] pl-3 text-[var(--text-secondary)] italic my-3">{children}</blockquote>,
         hr: () => <hr className="my-4 border-[var(--border-subtle)]" />,
         table: ({ children }) => <div className="table-responsive my-4 rounded-lg border border-[var(--border-subtle)]"><table className="w-full border-collapse text-xs">{children}</table></div>,
-        thead: ({ children }) => <thead className="bg-[var(--surface-alt)] text-[var(--text-main)]">{children}</thead>,
+        thead: ({ children }) => <thead className="bg-transparent text-[var(--text-main)]">{children}</thead>,
         th: ({ children }) => <th className="border-b border-[var(--border-subtle)] px-3 py-2 text-left font-semibold">{children}</th>,
         td: ({ children }) => <td className="border-b border-[var(--border-subtle)] px-3 py-2 align-top">{children}</td>,
-        tr: ({ children }) => <tr className="odd:bg-[var(--surface)] even:bg-[var(--surface-alt)]">{children}</tr>,
+        tr: ({ children }) => <tr className="bg-transparent">{children}</tr>,
       }}
     >
-      {String(content || '')}
+      {cleaned}
     </ReactMarkdown>
   );
 }
@@ -59,9 +74,12 @@ function ChatMarkdown({ content }) {
 export default React.memo(ChatMarkdown, (previous, next) => previous.content === next.content);
 
 function CodeBlock({ children, className }) {
-  const raw = String(children || '').replace(/\n$/, '');
+  const raw = (Array.isArray(children) ? children.join('') : String(children ?? '')).replace(/\n$/, '');
   const language = (className || '').match(/language-([\w+-]+)/)?.[1];
-  if (!language) return <code className="rounded bg-[var(--surface-alt)] px-1.5 py-0.5 text-xs text-[var(--text-main)]">{children}</code>;
+  if (!language) {
+    if (raw.includes('\n')) return <code className="font-mono">{children}</code>;
+    return <code className="font-mono text-[0.92em] text-[var(--text-main)]">{children}</code>;
+  }
   let highlighted = '';
   try {
     highlighted = hljs.getLanguage(language)
@@ -71,8 +89,8 @@ function CodeBlock({ children, className }) {
   const copy = async () => {
     try { await navigator.clipboard.writeText(raw); } catch { /* Clipboard may be unavailable. */ }
   };
-  return <div className="my-3 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] shadow-inner">
-    <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface-alt)] px-3 py-1.5 text-[11px]">
+  return <div className="my-3 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-transparent">
+    <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-transparent px-3 py-1.5 text-[11px]">
       <span className="font-mono uppercase tracking-wide text-[var(--text-muted)]">{language}</span>
       <button type="button" onClick={copy} title="Copy code" aria-label="Copy code" className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-main)] flex items-center justify-center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
     </div>

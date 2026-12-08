@@ -49,6 +49,14 @@ async function safeFetchJson(url, options = {}) {
     try {
       data = JSON.parse(rawText);
     } catch (e) {
+      if (res.status === 413) {
+        const err = new Error('File exceeds the 4 MB upload limit (HTTP 413).');
+        err.status = 413;
+        err.category = 'oversized_file';
+        err.stage = 'uploading';
+        err.detail = 'File exceeds the 4 MB upload limit (HTTP 413).';
+        throw err;
+      }
       console.error(`[API NON-JSON RESPONSE] Status: ${res.status}, Raw text:`, rawText.slice(0, 200));
       throw new Error(`Server returned non-JSON response (Status ${res.status}): ${rawText.slice(0, 120)}`);
     }
@@ -112,8 +120,9 @@ export async function checkAnswerConfidence(answer, sources = [], question = '')
 export async function fetchConversations() {
   try {
     return await safeFetchJson(`${API_BASE}/conversations`, { cache: 'no-store' });
-  } catch {
-    return [];
+  } catch (err) {
+    if (err?.status === 401) return [];
+    throw err;
   }
 }
 
@@ -126,8 +135,14 @@ export async function deleteConversation(conversationId) {
 export async function fetchCurrentUser() {
   try {
     return await safeFetchJson(`${API_BASE}/auth/me`, { cache: 'no-store' });
-  } catch {
-    return { authenticated: false, user: null };
+  } catch (err) {
+    return {
+      authenticated: false,
+      user: null,
+      unavailable: true,
+      status: err?.status || 503,
+      error: err?.message || 'Account storage is temporarily unavailable.',
+    };
   }
 }
 
@@ -240,10 +255,21 @@ async function streamChat(body, { onActivity = () => {}, onToken = () => {}, sig
   const decoder = new TextDecoder();
   let buffer = ''; let finalResult = null; let reconstructed = '';
   const consumeFrame = (frame) => {
-    const kind = ((frame.match(/^event:\s*(.+)$/m) || [])[1] || '').trim();
-    const raw = (frame.match(/^data:\s*([\s\S]+)$/m) || [])[1];
+    const normalized = String(frame || '').replace(/\r\n/g, '\n');
+    const kind = ((normalized.match(/^event:\s*(.+)$/m) || [])[1] || '').trim();
+    const dataLines = normalized
+      .split('\n')
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trimStart());
+    const raw = dataLines.join('\n').trim();
     if (!raw) return;
-    const data = JSON.parse(raw);
+    let data;
+    try {
+      data = JSON.parse(raw);
+    } catch (parseErr) {
+      console.warn('[Atlas SSE malformed JSON frame skipped]', parseErr?.message);
+      return;
+    }
     if (kind === 'activity' || ['plan','search_start','search_result','read_source','source_checked','synthesizing','verifying','progress'].includes(kind)) onActivity(data);
     else if (kind === 'reset') {
       reconstructed = data.text || '';
@@ -269,13 +295,13 @@ async function streamChat(body, { onActivity = () => {}, onToken = () => {}, sig
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
     const frames = buffer.split('\n\n'); buffer = frames.pop() || '';
     frames.forEach(consumeFrame);
   }
   // A proxy/serverless runtime can close immediately after the final event;
   // consume a valid unterminated final frame instead of reporting a false error.
-  buffer += decoder.decode();
+  buffer += decoder.decode().replace(/\r\n/g, '\n');
   if (buffer.trim()) consumeFrame(buffer);
   if (!finalResult) {
     if (reconstructed && reconstructed.trim()) {
@@ -285,7 +311,8 @@ async function streamChat(body, { onActivity = () => {}, onToken = () => {}, sig
         sources: [],
         activity: [],
         activityTier: 'none',
-        taskCategory: 'GENERAL_KNOWLEDGE'
+        taskCategory: 'GENERAL_KNOWLEDGE',
+        incomplete: true,
       };
     } else {
       throw new Error('Stream ended without a final response.');
@@ -317,9 +344,9 @@ export async function sendDeepResearchStream(message, projectId = null, conversa
 
 // Normal-answer path over SSE so answer text renders token-by-token. The final
 // frame still carries the authoritative, post-processed response for reconcile.
-export async function sendChatStream(message, projectId = null, conversationId = null, { onToken = () => {}, onActivity = () => {}, conversationHistory = [], correlation = {}, signal, variation = false, previousAnswer = '', model = null, searchMode = 'auto', ragMode = 'auto', attachments = [] } = {}) {
+export async function sendChatStream(message, projectId = null, conversationId = null, { onToken = () => {}, onActivity = () => {}, conversationHistory = [], correlation = {}, signal, variation = false, previousAnswer = '', model = null, searchMode = 'auto', ragMode = 'auto', mode = 'auto', deepResearch = false, attachments = [] } = {}) {
   return streamChat(
-    { message, projectId, conversationId, pendingAction: null, lastTopic: null, conversationHistory, variation, previousAnswer, model, searchMode, ragMode, attachments, ...correlation },
+    { message, projectId, conversationId, pendingAction: null, lastTopic: null, conversationHistory, variation, previousAnswer, model, searchMode, ragMode, mode, deepResearch, attachments, ...correlation },
     { onActivity, onToken, signal }
   );
 }

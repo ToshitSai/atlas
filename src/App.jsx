@@ -128,7 +128,7 @@ const STAGE_NAME_MAP = {
 // circles next to a completion header.
 const DATASET_DEPENDENT_STAGES = [5, 6, 7, 8, 10, 11, 12];
 
-function WorkspaceApp({ onSignOut, onNavigateAuth }) {
+function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
   useEffect(() => {
     if (globalThis.__ATLAS_BUILD_VERSION_LOGGED__) return;
     globalThis.__ATLAS_BUILD_VERSION_LOGGED__ = true;
@@ -220,8 +220,11 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
   // Session History List & Account State
   const [historyItems, setHistoryItems] = useState([]);
   const [historyLoadState, setHistoryLoadState] = useState('idle');
-  const [currentUser, setCurrentUser] = useState(null);
-  const [authResolved, setAuthResolved] = useState(false);
+  const [currentUser, setCurrentUser] = useState(initialUser || null);
+  const [authResolved, setAuthResolved] = useState(Boolean(initialUser));
+  const [selectedModel, setSelectedModel] = useState(() => {
+    try { return localStorage.getItem('atlas-model') || 'Atlas Research (Gen-4 Local)'; } catch { return 'Atlas Research (Gen-4 Local)'; }
+  });
   const authEpochRef = useRef(0);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState('signin');
@@ -284,7 +287,10 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
     try {
       const items = await fetchConversations();
       if (requestEpoch !== authEpochRef.current) return;
-      if (!Array.isArray(items)) return;
+      if (!Array.isArray(items)) {
+        setHistoryLoadState('unavailable');
+        return;
+      }
       setHistoryItems(mergeConversationHistory(items).map((item) => ({
         id: item.id || item.conversationId,
         conversationId: item.id || item.conversationId,
@@ -293,9 +299,10 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
         timestamp: item.updatedAt || item.createdAt || 'Recent',
         isDeep: Boolean(item.isDeep || item.mode === 'deep_research'),
       })));
-    } finally {
+      setHistoryLoadState('ready');
+    } catch {
       if (requestEpoch === authEpochRef.current) {
-        setHistoryLoadState('ready');
+        setHistoryLoadState('unavailable');
       }
     }
   };
@@ -303,20 +310,34 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
   useEffect(() => {
     let cancelled = false;
     const requestEpoch = authEpochRef.current;
+    if (initialUser) {
+      setCurrentUser(initialUser);
+      setAuthResolved(true);
+      refreshConversations(initialUser);
+    }
     fetchCurrentUser().then((res) => {
       if (cancelled || requestEpoch !== authEpochRef.current) return;
+      if (res?.unavailable) {
+        setAuthResolved(true);
+        setErrorFeedback(res.error || 'Account storage is temporarily unavailable. Please retry.');
+        return;
+      }
       const resolvedUser = res?.user || null;
-      setCurrentUser(resolvedUser);
-      setAuthResolved(true);
       if (resolvedUser) {
+        setCurrentUser(resolvedUser);
+        setAuthResolved(true);
         refreshConversations(resolvedUser);
-      } else {
+      } else if (!initialUser) {
+        setCurrentUser(null);
+        setAuthResolved(true);
         setHistoryItems([]);
         setHistoryLoadState('idle');
         clearLocalHistory();
       }
     });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const handleSignIn = async ({ email, password }) => {
@@ -335,6 +356,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
     if (loggedInUser && pendingChatRequestRef.current) {
       const queued = pendingChatRequestRef.current;
       pendingChatRequestRef.current = null;
+      try { sessionStorage.removeItem('atlas_pending_prompt'); } catch { /* ignore */ }
       setTimeout(() => handleSendQuestion(queued.queryText, queued.rawOptions, queued.actualOptions, true), 0);
     }
   };
@@ -355,6 +377,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
     if (loggedInUser && pendingChatRequestRef.current) {
       const queued = pendingChatRequestRef.current;
       pendingChatRequestRef.current = null;
+      try { sessionStorage.removeItem('atlas_pending_prompt'); } catch { /* ignore */ }
       setTimeout(() => handleSendQuestion(queued.queryText, queued.rawOptions, queued.actualOptions, true), 0);
     }
   };
@@ -384,7 +407,12 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
       setSysSettings((prev) => ({ ...prev, ...res.settings }));
     }
     if (typeof patch?.llmProvider === 'string') {
-      try { localStorage.setItem('atlas-model', patch.llmProvider); } catch {}
+      const nextModel = patch.llmProvider || 'Atlas Research (Gen-4 Local)';
+      setSelectedModel(nextModel);
+      try {
+        if (patch.llmProvider) localStorage.setItem('atlas-model', patch.llmProvider);
+        else localStorage.removeItem('atlas-model');
+      } catch {}
     }
   };
 
@@ -478,8 +506,23 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
           : String(queryText || ''));
 
     if (!rawQuery.trim() || sendingRef.current) return;
+    if (actualOptions?.model) {
+      setSelectedModel(actualOptions.model);
+      try { localStorage.setItem('atlas-model', actualOptions.model); } catch {}
+    }
     if (!bypassAuthCheck && !currentUser) {
       pendingChatRequestRef.current = { queryText, rawOptions: onSuccess, actualOptions };
+      try {
+        sessionStorage.setItem('atlas_draft_prompt', JSON.stringify({
+          text: rawQuery.trim(),
+          mode: actualOptions?.mode || 'auto',
+          model: actualOptions?.model || selectedModel,
+        }));
+      } catch { /* ignore */ }
+      if (onNavigateAuth) {
+        onNavigateAuth('signin');
+        return;
+      }
       setAuthPromptReason('Please sign in or create an account to chat with Atlas.');
       setAuthModalMode('signin');
       setAuthModalOpen(true);
@@ -496,17 +539,21 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
     setErrorFeedback(null);
     setActiveNav('research');
     const isCasual = isCasualGreeting(cleanQuery);
-    const deepCheck = actualOptions.deepResearch === true ? true : (!isCasual && isLikelyDeepResearch(cleanQuery));
+    const requestedMode = actualOptions.mode || (actualOptions.deepResearch === true ? 'thinking' : 'auto');
+    const deepCheck = requestedMode === 'thinking'
+      ? true
+      : requestedMode === 'fast'
+        ? false
+        : (!isCasual && isLikelyDeepResearch(cleanQuery));
     const turnId = `${conversationId}:${Date.now()}`;
     const turnTimestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const requestId = createConversationId();
     const messageId = turnId;
     const attachments = Array.isArray(actualOptions.attachments) ? actualOptions.attachments : [];
-    let selectedModelName = actualOptions.model;
+    let selectedModelName = actualOptions.model || selectedModel;
     if (!selectedModelName) {
       try {
-        const saved = localStorage.getItem('atlas-model');
-        selectedModelName = (saved && saved !== 'Atlas Large') ? saved : 'Atlas Research (Gen-4 Local)';
+        selectedModelName = localStorage.getItem('atlas-model') || 'Atlas Research (Gen-4 Local)';
       } catch {
         selectedModelName = 'Atlas Research (Gen-4 Local)';
       }
@@ -542,12 +589,9 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
     setStageEvents([]);
 
     // Do not discard a real user request while the startup health probe is
-    // The chat request is the authoritative connectivity check; failures are
-    // surfaced by the request error handler below.
-
-    if (actualSuccess) {
-      try { actualSuccess(); } catch (e) { console.warn('onSuccess callback error:', e); }
-    }
+    // still running. The chat request is the authoritative connectivity check;
+    // failures are surfaced by the request error handler below, and `actualSuccess`
+    // is invoked only after the response succeeds so drafts & attachments survive errors.
 
     setConversationTurns((prev) => [...prev, {
       id: turnId, question: cleanQuery, answer: '', sources: [], confidence: null,
@@ -583,6 +627,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
     // do not fabricate pending stages before the server has emitted one.
     setStageEvents([]);
 
+    let streamedAnyText = false;
     try {
       if (deepCheck) {
         // Deep Research Path - Stream activities
@@ -594,7 +639,9 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
             if (turn.id !== turnId) return turn;
             const currentActs = Array.isArray(turn.activities) ? [...turn.activities] : [];
             const eventKey = activity.id || `${activity.stage || 'res'}-${currentActs.length}`;
-            const existingIdx = currentActs.findIndex((a) => a.id === eventKey || a.stage === activity.stage);
+            const existingIdx = activity.id
+              ? currentActs.findIndex((a) => a.id === eventKey)
+              : currentActs.findIndex((a) => a.stage === activity.stage);
             const actItem = {
               id: eventKey,
               stage: activity.stage,
@@ -641,20 +688,22 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
           });
         };
 
-        const onResearchToken = (delta) => {
-          setStreamedResearchAnswer((prev) => prev + delta);
+        const onResearchToken = (delta, meta) => {
+          const replace = Boolean(meta?.replace);
+          if (delta && String(delta).trim()) streamedAnyText = true;
+          setStreamedResearchAnswer((prev) => (replace ? delta : prev + delta));
           setConversationTurns((prev) => prev.map((turn) => turn.id === turnId
-            ? { ...turn, answer: `${turn.answer || ''}${delta}` }
+            ? { ...turn, answer: replace ? delta : `${turn.answer || ''}${delta}` }
             : turn));
         };
 
         const res = await sendDeepResearchStream(
-          queryText,
+          cleanQuery,
           activeProject?.id,
           conversationId,
           null,
           null,
-          { requestId, messageId, ...(selectedModelName ? { model: selectedModelName } : {}) },
+          { requestId, messageId, mode: requestedMode, deepResearch: true, ...(selectedModelName ? { model: selectedModelName } : {}) },
           priorHistory,
           onActivity,
           onResearchToken,
@@ -662,10 +711,22 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
           attachments
         );
 
-        if (res) {
+        if (res?.incomplete) {
+          setSessionState('FAILED');
+          setErrorFeedback('Response stream was interrupted before completion. Please retry.');
+          setConversationTurns((prev) => prev.map((turn) => turn.id === turnId
+            ? {
+                ...turn,
+                answer: res.report || res.response || turn.answer || '',
+                isLoading: false,
+                error: 'Response stream was interrupted before completion.',
+              }
+            : turn));
+        } else if (res) {
           setSessionState('COMPLETE');
           const reportText = res.report || res.response || '';
           if (reportText) {
+            streamedAnyText = true;
             setReportMd(reportText);
             setStreamedResearchAnswer(reportText);
             setLatestInsight(reportText.slice(0, 300) + '…');
@@ -678,15 +739,15 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
           }
           setResponseConfidence(res.confidence || null);
           setConfidenceChecking(true);
-          checkAnswerConfidence(reportText, res.sources || [], queryText).then((checked) => {
+          checkAnswerConfidence(reportText, res.sources || [], cleanQuery).then((checked) => {
             const confidence = checked?.confidence;
             if (!confidence) return;
             setResponseConfidence(confidence);
             setConversationTurns((prev) => prev.map((turn) => turn.id === turnId ? { ...turn, confidence } : turn));
-            saveLocalConversation({ ...newHistoryEntry, updatedAt: new Date().toISOString(), messages: [{ role: 'user', content: queryText }, { role: 'assistant', content: reportText, sources: res.sources || [], confidence }] }).catch(() => {});
+            saveLocalConversation({ ...newHistoryEntry, updatedAt: new Date().toISOString(), messages: [{ role: 'user', content: cleanQuery }, { role: 'assistant', content: reportText, sources: res.sources || [], confidence }] }).catch(() => {});
           }).catch((error) => console.warn('[confidence check failed]', error.message)).finally(() => setConfidenceChecking(false));
           saveLocalConversation({ ...newHistoryEntry, updatedAt: new Date().toISOString(), messages: [
-            { role: 'user', content: queryText, created_at: new Date().toISOString() },
+            { role: 'user', content: cleanQuery, created_at: new Date().toISOString() },
             { role: 'assistant', content: reportText, sources: res.sources || [], confidence: res.confidence || null, created_at: new Date().toISOString() },
           ] }).catch(() => {});
 
@@ -712,7 +773,9 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
             if (turn.id !== turnId) return turn;
             const currentActs = Array.isArray(turn.activities) ? [...turn.activities] : [];
             const eventKey = activity.id || `${activity.stage || 'chat'}-${currentActs.length}`;
-            const existingIdx = currentActs.findIndex((a) => a.id === eventKey || a.stage === activity.stage);
+            const existingIdx = activity.id
+              ? currentActs.findIndex((a) => a.id === eventKey)
+              : currentActs.findIndex((a) => a.stage === activity.stage);
             const actItem = {
               id: eventKey,
               stage: activity.stage,
@@ -738,25 +801,41 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
           onToken: (delta, meta) => {
             const replace = Boolean(meta?.replace);
             streamed = replace ? delta : streamed + delta;
-            console.debug('[Atlas raw stream chunk]', delta);
+            if (streamed && streamed.trim()) streamedAnyText = true;
             setNormalAnswer(() => streamed);
             setConversationTurns((prev) => prev.map((turn) => turn.id === turnId ? { ...turn, answer: streamed } : turn));
           },
           onActivity: onChatActivity,
           conversationHistory: priorHistory,
-          correlation: { requestId, messageId, ...(selectedModelName ? { model: selectedModelName } : {}) },
+          correlation: { requestId, messageId, mode: requestedMode, deepResearch: false, ...(selectedModelName ? { model: selectedModelName } : {}) },
           signal: requestController.signal,
           variation: Boolean(actualOptions.variation),
           previousAnswer: actualOptions.previousAnswer || '',
           attachments,
+          mode: requestedMode,
+          deepResearch: false,
         });
+
+        if (res?.incomplete) {
+          setSessionState('FAILED');
+          setErrorFeedback('Response stream was interrupted before completion. Please retry.');
+          setConversationTurns((prev) => prev.map((turn) => turn.id === turnId
+            ? {
+                ...turn,
+                answer: res.response || streamed || '',
+                isLoading: false,
+                error: 'Response stream was interrupted before completion.',
+              }
+            : turn));
+          return;
+        }
 
         setSessionState('COMPLETE');
         const finalAnswer = res.response || streamed || 'No response returned.';
         // GEN-3.3.12: Utility responses (time/date) explicitly send sources:[] — respect that.
-        const isUtility = res.taskCategory === 'TIME_AND_DATE' || res.taskType === 'datetime';
+        const finalTaskCategory = res.taskCategory || 'GENERAL_KNOWLEDGE';
+        const isUtility = finalTaskCategory === 'TIME_AND_DATE' || finalTaskCategory === 'LOCAL_ONLY' || res.taskType === 'datetime' || Boolean(res.noSearch);
         const finalSources = isUtility ? [] : (Array.isArray(res.sources) ? res.sources : []);
-        console.debug('[Atlas raw stream final]', finalAnswer);
         setNormalAnswer(finalAnswer);
         setNormalSources(finalSources);
         const finalConfidence = (!isUtility && finalSources.length > 0 && res.confidence) ? res.confidence : null;
@@ -827,9 +906,24 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
         }
       }
     } catch (err) {
+      if (err?.status === 503) {
+        setConversationTurns((prev) => prev.map((turn) => turn.id === turnId
+          ? { ...turn, isLoading: false, error: err.message || 'Service is temporarily unavailable. Please retry.' }
+          : turn));
+        setSessionState('FAILED');
+        setErrorFeedback(err.message || 'Service is temporarily unavailable. Please retry.');
+        return;
+      }
       if (err?.status === 401 || String(err?.message || '').toLowerCase().includes('please sign in')) {
         setCurrentUser(null);
         pendingChatRequestRef.current = { queryText, rawOptions: onSuccess, actualOptions };
+        try {
+          sessionStorage.setItem('atlas_draft_prompt', JSON.stringify({
+            text: rawQuery.trim(),
+            mode: actualOptions?.mode || 'auto',
+            model: actualOptions?.model || selectedModel,
+          }));
+        } catch { /* ignore */ }
         setConversationTurns((prev) => prev.filter((turn) => turn.id !== turnId));
         setSessionState('IDLE');
         setErrorFeedback(null);
@@ -844,7 +938,10 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
       }
       if (err?.name === 'AbortError' || requestController.signal.aborted) {
         setConversationTurns((prev) => prev.map((turn) => turn.id === turnId ? { ...turn, isLoading: false, stopped: true } : turn));
-        setErrorFeedback('Stopped');
+        setSessionState((prev) => (prev === 'IN_PROGRESS' ? 'CANCELLED' : prev));
+        if (requestControllerRef.current === requestController) {
+          setErrorFeedback('Stopped');
+        }
         return;
       }
       // If streamed content was already captured, do not spoil a valid answer with an error banner
@@ -859,19 +956,17 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
           error: typeof err?.message === 'string' ? err.message : 'Error generating response'
         };
       }));
-      setSessionState((prev) => {
-        const hasText = conversationTurns.some((t) => t.id === turnId && t.answer && t.answer.trim().length > 0);
-        return hasText ? 'COMPLETE' : 'FAILED';
-      });
-      setErrorFeedback((prev) => {
-        const hasText = conversationTurns.some((t) => t.id === turnId && t.answer && t.answer.trim().length > 0);
-        if (hasText) return null;
+      setSessionState(() => (streamedAnyText ? 'COMPLETE' : 'FAILED'));
+      setErrorFeedback(() => {
+        if (streamedAnyText) return null;
         return err?.name === 'TypeError' ? 'Connection lost' : `Submission failed: ${err.message || 'Unknown error'}`;
       });
     } finally {
-      setIsPending(false);
-      if (requestControllerRef.current === requestController) requestControllerRef.current = null;
-      sendingRef.current = false;
+      if (requestControllerRef.current === requestController) {
+        setIsPending(false);
+        requestControllerRef.current = null;
+        sendingRef.current = false;
+      }
     }
   };
 
@@ -911,6 +1006,15 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
         current.sources = message.sources || message.metadata?.sources || [];
         current.confidence = message.confidence || message.metadata?.confidence || null;
         current.activity = message.activity || message.research_steps || message.metadata?.activity || [];
+        current.activities = current.activity;
+        const docAttachments = (current.sources || [])
+          .filter((s) => s && (s.document_id || s.type === 'document'))
+          .map((s) => ({
+            id: s.document_id || s.id,
+            document_id: s.document_id || s.id,
+            filename: s.source || s.title || 'document',
+          }));
+        current.attachments = message.attachments || message.metadata?.attachments || (current.attachments?.length ? current.attachments : docAttachments);
         current.completedAt = message.created_at ? new Date(message.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : (message.timestamp || '');
       }
     }
@@ -960,7 +1064,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
     const path = window.location.pathname;
     if (path.startsWith('/atlas')) {
       const sub = path.replace(/^\/atlas\/?/, '');
-      if (['research', 'experiments', 'sources', 'hypotheses', 'reports', 'history'].includes(sub)) {
+      if (['research', 'experiments', 'sources', 'hypotheses', 'reports', 'history', 'training'].includes(sub)) {
         setActiveNav(sub);
       }
     } else if (!path.startsWith('/chat/')) {
@@ -1015,7 +1119,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
     history: 'Session History',
   };
 
-  if (activeNav === 'research' && authResolved && !currentUser && conversationTurns.length === 0) {
+  if (activeNav === 'research' && conversationTurns.length === 0) {
     return (
       <div className="flex h-screen w-screen bg-[var(--bg-main)] text-[var(--text-main)] font-sans overflow-hidden select-none">
         <Sidebar
@@ -1050,9 +1154,16 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
         />
         <div className="flex-1 min-w-0 h-screen overflow-hidden relative">
           <AtlasHomeScreen
+            currentUser={currentUser}
+            selectedModel={selectedModel}
+            onSelectModel={(m) => {
+              setSelectedModel(m);
+              try { localStorage.setItem('atlas-model', m); } catch {}
+            }}
+            onOpenMobileMenu={() => setIsMobileNavOpen(true)}
             onLogIn={() => onNavigateAuth ? onNavigateAuth('signin') : setAuthModalOpen(true)}
             onSignUp={() => onNavigateAuth ? onNavigateAuth('signup') : setAuthModalOpen(true)}
-            onSubmitQuery={(q, opts) => handleSendQuestion(q, undefined, opts)}
+            onSubmitQuery={(q, onSuccessOrOpts, maybeOpts) => handleSendQuestion(q, onSuccessOrOpts, maybeOpts)}
           />
         </div>
         <SettingsModal
@@ -1076,6 +1187,14 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
           historyItems={historyItems}
           onExportHistory={handleExportHistory}
           onClearLocalCache={clearLocalHistory}
+        />
+        <AuthModal
+          isOpen={authModalOpen}
+          initialMode={authModalMode}
+          promptReason={authPromptReason}
+          onClose={() => { setAuthModalOpen(false); setAuthPromptReason(''); }}
+          onSignIn={handleSignIn}
+          onSignUp={handleSignUp}
         />
       </div>
     );
@@ -1157,6 +1276,11 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
             confidenceChecking={confidenceChecking}
             onEditMessage={handleEditMessage}
             onRetry={(q) => handleSendQuestion(q, undefined, { deepResearch: false })}
+            selectedModel={selectedModel}
+            onSelectModel={(m) => {
+              setSelectedModel(m);
+              try { localStorage.setItem('atlas-model', m); } catch {}
+            }}
           />
         </main>
         <SettingsModal
@@ -1365,13 +1489,16 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
               <HistoryView
                 historyItems={historyItems}
                 activeConversationId={conversationId}
+                currentUser={currentUser}
+                historyLoadState={historyLoadState}
+                onRetryLoad={() => refreshConversations()}
                 onSelectHistoryItem={handleSelectConversation}
                 onDeleteHistoryItem={handleDeleteConversation}
               />
             )}
 
             {activeNav === 'training' && (
-              <TrainingDashboardView />
+              <TrainingDashboardView currentUser={currentUser} />
             )}
 
             {/* Anchored Bottom Command Composer (shown only when in active conversation view) */}
@@ -1382,7 +1509,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
                 transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
                 className="atlas-prompt-dock absolute bottom-0 left-0 right-0 p-3 sm:p-4 bg-gradient-to-t from-[#121212] via-[#121212]/95 to-transparent z-20"
               >
-                <div className="max-w-xl mx-auto w-full">
+                <div className="max-w-[600px] mx-auto w-full">
                   <QuestionComposer
                     onSubmit={handleSendQuestion}
                     isPending={isPending}
@@ -1438,6 +1565,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth }) {
 
 export default function App() {
   const [currentPath, setCurrentPath] = useState(window.location.pathname);
+  const [sessionUser, setSessionUser] = useState(null);
 
   useEffect(() => {
     const handlePopState = () => setCurrentPath(window.location.pathname);
@@ -1463,6 +1591,7 @@ export default function App() {
   };
 
   const handleSignOut = () => {
+    setSessionUser(null);
     navigateTo('/atlas');
   };
 
@@ -1481,8 +1610,16 @@ export default function App() {
         initialMode={initialMode}
         initialError={errorMessages[urlErrorCode] || ''}
         onModeChange={(nextMode) => navigateTo(nextMode === 'signup' ? '/signup' : '/signin')}
-        onSignIn={({ email, password }) => signInAccount({ email, password })}
-        onSignUp={({ email, password, name }) => signUpAccount({ email, password, name })}
+        onSignIn={async ({ email, password }) => {
+          const res = await signInAccount({ email, password });
+          if (res?.user) setSessionUser(res.user);
+          return res;
+        }}
+        onSignUp={async ({ email, password, name }) => {
+          const res = await signUpAccount({ email, password, name });
+          if (res?.user) setSessionUser(res.user);
+          return res;
+        }}
         onGoogleSignIn={async () => {
           const cfg = await fetchGoogleAuthConfig();
           if (!cfg?.enabled) {
@@ -1490,14 +1627,21 @@ export default function App() {
           }
           window.location.assign(getGoogleAuthStartUrl());
         }}
-        onBack={() => navigateTo('/atlas')}
-        onSuccess={() => navigateTo('/atlas')}
+        onBack={() => {
+          try { sessionStorage.setItem('atlas_restore_focus', '1'); } catch {}
+          navigateTo('/atlas');
+        }}
+        onSuccess={() => {
+          try { sessionStorage.setItem('atlas_restore_focus', '1'); } catch {}
+          navigateTo('/atlas');
+        }}
       />
     );
   }
 
   return (
     <WorkspaceApp
+      initialUser={sessionUser}
       onSignOut={handleSignOut}
       onNavigateAuth={(mode) => navigateTo(mode === 'signup' ? '/signup' : '/signin')}
     />

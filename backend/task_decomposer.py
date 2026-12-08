@@ -20,6 +20,8 @@ def bayes_prior_shift(text: str):
     nums = [float(x) for x in re.findall(r'(?<![\w.])0?\.\d+(?:\d+)?', text)]
     if len(nums) < 3: return None
     prior, new_prior, posterior = nums[:3]
+    if not (0.0 < prior < 1.0 and 0.0 < new_prior < 1.0 and 0.0 < posterior < 1.0):
+        return None
     old_odds = posterior / (1 - posterior); likelihood = old_odds / (prior / (1 - prior))
     new_odds = likelihood * (new_prior / (1 - new_prior)); result = new_odds / (1 + new_odds)
     return {'prior': prior, 'new_prior': new_prior, 'posterior': posterior, 'value': result,

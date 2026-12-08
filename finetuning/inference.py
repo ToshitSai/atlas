@@ -208,9 +208,9 @@ def chat(
     tok: Any,
     messages: List[Dict[str, str]],
     max_new_tokens: int = 384,
-    temperature: float = 0.1,
+    temperature: float = 0.7,
     top_p: float = 0.9,
-    repetition_penalty: float = 1.15,
+    repetition_penalty: float = 1.05,
     no_repeat_ngram_size: int = 4,
     system_prompt: Optional[str] = None,
     return_details: bool = False

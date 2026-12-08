@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { uploadRagDocument } from '../api';
+import { MAX_UPLOAD_FILE_BYTES, formatOversizedFileError, formatUploadError } from '../utils/uploadLimits';
 
 /**
  * Question Composer:
@@ -29,12 +30,14 @@ export default function QuestionComposer({
   const [isListening, setIsListening] = useState(false);
   const [speechError, setSpeechError] = useState(null);
   const [attachments, setAttachments] = useState([]);
+  const [attachmentNotice, setAttachmentNotice] = useState('');
   const [isDragging, setIsDragging] = useState(false);
 
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
   const recognitionRef = useRef(null);
   const baseTextRef = useRef('');
+  const pendingSendRef = useRef(null);
 
   // Clean up SpeechRecognition on unmount
   useEffect(() => {
@@ -62,13 +65,18 @@ export default function QuestionComposer({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Auto-adjust textarea height dynamically
+  // Auto-adjust textarea height dynamically (keep compact 24px single-line height when empty)
   useEffect(() => {
     if (textareaRef.current) {
+      if (!text) {
+        textareaRef.current.style.height = '24px';
+        textareaRef.current.style.overflowY = 'hidden';
+        return;
+      }
       const mobile = window.matchMedia('(max-width: 640px)').matches;
-      const maxHeight = Math.min(window.innerHeight * 0.4, mobile ? 240 : 360);
-      textareaRef.current.style.height = 'auto';
-      const nextHeight = Math.min(textareaRef.current.scrollHeight, maxHeight);
+      const maxHeight = Math.min(window.innerHeight * 0.35, mobile ? 160 : 180);
+      textareaRef.current.style.height = '24px';
+      const nextHeight = Math.min(Math.max(textareaRef.current.scrollHeight, 24), maxHeight);
       textareaRef.current.style.height = `${nextHeight}px`;
       textareaRef.current.style.overflowY = textareaRef.current.scrollHeight > maxHeight ? 'auto' : 'hidden';
     }
@@ -181,7 +189,7 @@ export default function QuestionComposer({
       // Pre-validation: Check for unsupported videos or legacy binary formats
       const isVideo = ['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv', 'm4v', 'flv'].includes(ext);
       const isLegacyOffice = ['doc', 'xls', 'ppt'].includes(ext);
-      const MAX_CLIENT_BYTES = 4.5 * 1024 * 1024; // 4.5 MB Vercel Serverless payload ceiling
+      setAttachmentNotice('');
 
       if (isVideo) {
         setAttachments((prev) => [...prev, {
@@ -218,8 +226,7 @@ export default function QuestionComposer({
         continue;
       }
 
-      if (file.size > MAX_CLIENT_BYTES) {
-        const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+      if (file.size > MAX_UPLOAD_FILE_BYTES) {
         setAttachments((prev) => [...prev, {
           tempId,
           rawFile: file,
@@ -231,7 +238,7 @@ export default function QuestionComposer({
           status: 'FAILED',
           stage: 'uploading',
           category: 'oversized_file',
-          error: `File size (${sizeMb} MB) exceeds maximum upload limit of 4.5 MB.`,
+          error: formatOversizedFileError(file.size),
         }]);
         continue;
       }
@@ -285,7 +292,7 @@ export default function QuestionComposer({
       } catch (err) {
         clearTimeout(tExtract); clearTimeout(tIndex); clearTimeout(tStore);
         const stage = err.stage || 'uploading';
-        const errorMsg = err.detail || err.message || 'Upload failed';
+        const errorMsg = formatUploadError(err, 'Upload failed');
         setAttachments((prev) => prev.map((a) => {
           if (a.tempId === tempId) {
             return {
@@ -310,6 +317,7 @@ export default function QuestionComposer({
     if (['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv'].includes(ext)) return;
     if (['doc', 'xls', 'ppt'].includes(ext)) return;
 
+    setAttachmentNotice('');
     setAttachments((prev) => prev.map((a) => a.tempId === tempId ? { ...a, status: 'UPLOADING', stage: 'uploading', error: null } : a));
 
     const tExtract = setTimeout(() => {
@@ -344,7 +352,7 @@ export default function QuestionComposer({
     } catch (err) {
       clearTimeout(tExtract); clearTimeout(tIndex); clearTimeout(tStore);
       const stage = err.stage || 'uploading';
-      const errorMsg = err.detail || err.message || 'Retry failed';
+      const errorMsg = formatUploadError(err, 'Retry failed');
       setAttachments((prev) => prev.map((a) => {
         if (a.tempId === tempId) {
           return {
@@ -379,12 +387,27 @@ export default function QuestionComposer({
     setAttachments((prev) => prev.filter((a) => a.tempId !== tempId));
   };
 
-  const handleSubmit = (e) => {
-    if (e) e.preventDefault();
-    const trimmed = text.trim();
-    const readyAttachments = attachments.filter((a) => a.status === 'READY');
-    if ((!trimmed && readyAttachments.length === 0) || isPending) return;
+  const submitWithReadyAttachments = useCallback((promptText) => {
+    if (isPending) return;
+    const trimmed = String(promptText ?? text).trim();
+    const hasInFlight = attachments.some((a) => ['UPLOADING', 'EXTRACTING', 'INDEXING', 'STORING'].includes(a.status));
+    const hasFailed = attachments.some((a) => a.status === 'FAILED');
 
+    if (hasFailed) {
+      setAttachmentNotice('Please retry or remove the failed attachment before sending.');
+      return;
+    }
+
+    if (hasInFlight) {
+      pendingSendRef.current = trimmed || '__ATT_ONLY__';
+      setAttachmentNotice('Waiting for attachment to finish processing…');
+      return;
+    }
+
+    const readyAttachments = attachments.filter((a) => a.status === 'READY' && (a.id || a.document_id));
+    if (!trimmed && readyAttachments.length === 0) return;
+
+    setAttachmentNotice('');
     if (isListening) {
       stopListening();
     }
@@ -407,12 +430,41 @@ export default function QuestionComposer({
       () => {
         setText('');
         setAttachments([]);
+        setAttachmentNotice('');
         if (textareaRef.current) {
           textareaRef.current.style.height = 'auto';
         }
       },
       { attachments: cleanAttachments }
     );
+  }, [attachments, isListening, isPending, onSubmit, stopListening, text]);
+
+  useEffect(() => {
+    const hasInFlight = attachments.some((a) => ['UPLOADING', 'EXTRACTING', 'INDEXING', 'STORING'].includes(a.status));
+    const hasFailed = attachments.some((a) => a.status === 'FAILED');
+
+    if (!pendingSendRef.current) {
+      if (!hasInFlight && !hasFailed) {
+        setAttachmentNotice('');
+      }
+      return;
+    }
+
+    if (hasInFlight) return;
+    if (hasFailed) {
+      pendingSendRef.current = null;
+      setAttachmentNotice('Please retry or remove the failed attachment before sending.');
+      return;
+    }
+    const queued = pendingSendRef.current;
+    pendingSendRef.current = null;
+    setAttachmentNotice('');
+    submitWithReadyAttachments(queued === '__ATT_ONLY__' ? '' : queued);
+  }, [attachments, submitWithReadyAttachments]);
+
+  const handleSubmit = (e) => {
+    if (e) e.preventDefault();
+    submitWithReadyAttachments(text);
   };
 
   const handleKeyDown = (e) => {
@@ -471,6 +523,12 @@ export default function QuestionComposer({
         style={{ display: 'none' }}
         onChange={handleFileSelect}
       />
+
+      {attachmentNotice && (
+        <div className="text-xs font-sans text-amber-400 px-3 pb-0.5 flex items-center justify-between gap-2" role="status">
+          <span>{attachmentNotice}</span>
+        </div>
+      )}
 
       {/* Attachment Chips Bar (renders when files are attached) */}
       {attachments.length > 0 && (
@@ -551,7 +609,7 @@ export default function QuestionComposer({
             : isListening
             ? 'border-[var(--accent-yellow)]'
             : 'border-[var(--border-subtle)] focus-within:border-[var(--focus-ring)]'
-        } rounded-full px-3.5 py-1 flex items-center gap-2.5 shadow-[0_4px_20px_rgba(20,18,10,.06)] transition-all duration-300 ease-in-out min-h-[50px]`}
+        } rounded-full px-3.5 py-2 flex items-center gap-2.5 shadow-[0_4px_20px_rgba(20,18,10,.06)] transition-all duration-300 ease-in-out min-h-[48px]`}
       >
         {/* Left "+" Icon / Attachment Trigger */}
         <button
@@ -583,52 +641,71 @@ export default function QuestionComposer({
           rows={1}
           disabled={isPending}
           aria-label="Research question input"
-          className="flex-1 bg-transparent text-[15px] text-[var(--text-main)] placeholder-[var(--text-secondary)] focus:outline-none resize-none font-sans leading-relaxed min-h-[22px] py-1"
+          className="flex-1 bg-transparent text-[14.5px] text-[var(--text-main)] placeholder-[var(--text-secondary)] focus:outline-none resize-none font-sans leading-[24px] min-h-[24px] py-0"
         />
 
-        {/* Right Action Stack */}
-        <div className="flex items-center gap-2 shrink-0">
-          {/* Microphone Toggle Button */}
-          <button
-            type="button"
-            onClick={toggleListening}
-            disabled={isPending}
-            aria-label={isListening ? 'Stop listening' : 'Start voice recognition'}
-            title={isListening ? 'Stop listening' : 'Click to speak'}
-            className={`w-9 h-9 rounded-full flex items-center justify-center transition-all duration-300 shrink-0 ${
-              isListening
-                ? 'bg-[#F15A3A] text-white shadow-md ring-2 ring-[#F15A3A]/40 animate-pulse cursor-pointer'
-                : 'bg-[var(--surface-alt)] hover:bg-slate-200 text-[var(--text-main)] cursor-pointer'
-            }`}
-          >
-            {isListening ? (
-              <span className="w-3 h-3 bg-white rounded-sm" />
-            ) : (
-              <svg className="w-4 h-4 text-[var(--text-main)]" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
-                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                <line x1="12" y1="19" x2="12" y2="22" />
-              </svg>
-            )}
-          </button>
-
-          {/* Solid Black Send Button */}
-          <button
-            type={isPending ? 'button' : 'submit'}
-            onClick={isPending ? onStop : undefined}
-            disabled={!isPending && !text.trim() && attachments.filter((a) => a.status === 'READY').length === 0}
-            aria-label={isPending ? 'Stop response' : 'Send question'}
-            title={isPending ? 'Stop response' : 'Send question (Enter)'}
-            className="w-9.5 h-9.5 rounded-full bg-[var(--text-main)] hover:scale-105 text-[var(--bg-main)] flex items-center justify-center transition-all duration-200 shrink-0 cursor-pointer disabled:opacity-60"
-          >
-            {isPending ? (
-              <span className="w-3.5 h-3.5 rounded-sm bg-current" />
-            ) : (
-              <svg className="w-4 h-4 fill-current text-[var(--bg-main)]" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M3.4 20.4l17.45-7.48a1 1 0 000-1.84L3.4 3.6a.996.996 0 00-1.37 1.14L4.2 11.5h9.3a.5.5 0 010 1H4.2l-2.17 6.76a1 1 0 001.37 1.14z" />
-              </svg>
-            )}
-          </button>
+        {/* Right Action Button: Stop (pending) -> Stop Listening (listening) -> Send (text/files) -> Voice (empty) */}
+        <div className="flex items-center shrink-0">
+          {(() => {
+            const hasContent = Boolean(text.trim() || attachments.length > 0);
+            if (isPending) {
+              return (
+                <button
+                  type="button"
+                  onClick={onStop}
+                  aria-label="Stop response"
+                  title="Stop response"
+                  className="w-8 h-8 rounded-full bg-[var(--text-main)] hover:scale-105 text-[var(--accent-yellow,#FFD426)] flex items-center justify-center transition-all duration-200 shrink-0 cursor-pointer"
+                >
+                  <span className="w-3 h-3 rounded-sm bg-current" />
+                </button>
+              );
+            }
+            if (isListening) {
+              return (
+                <button
+                  type="button"
+                  onClick={toggleListening}
+                  aria-label="Stop listening"
+                  title="Stop listening"
+                  className="w-8 h-8 rounded-full bg-[#F15A3A] text-white shadow-md ring-2 ring-[#F15A3A]/40 animate-pulse flex items-center justify-center transition-all duration-200 shrink-0 cursor-pointer"
+                >
+                  <span className="w-2.5 h-2.5 bg-white rounded-sm" />
+                </button>
+              );
+            }
+            if (hasContent) {
+              return (
+                <button
+                  type="submit"
+                  aria-label="Send question"
+                  title="Send question (Enter)"
+                  className="w-8 h-8 rounded-full bg-[var(--text-main)] hover:scale-105 text-[var(--accent-yellow,#FFD426)] flex items-center justify-center transition-all duration-200 shrink-0 cursor-pointer"
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.2" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M8 12.5V3.5M4 7.5L8 3.5L12 7.5" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+              );
+            }
+            return (
+              <button
+                type="button"
+                onClick={toggleListening}
+                aria-label="Voice input"
+                title="Click to speak"
+                className="w-8 h-8 rounded-full bg-[var(--text-main)] hover:scale-105 text-[var(--accent-yellow,#FFD426)] flex items-center justify-center transition-all duration-200 shrink-0 cursor-pointer"
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24" aria-hidden="true">
+                  <line x1="5" y1="10" x2="5" y2="14" strokeLinecap="round" />
+                  <line x1="9" y1="7" x2="9" y2="17" strokeLinecap="round" />
+                  <line x1="13" y1="4" x2="13" y2="20" strokeLinecap="round" />
+                  <line x1="17" y1="7" x2="17" y2="17" strokeLinecap="round" />
+                  <line x1="21" y1="10" x2="21" y2="14" strokeLinecap="round" />
+                </svg>
+              </button>
+            );
+          })()}
         </div>
       </form>
     </div>

@@ -121,9 +121,10 @@ def check_local_inference_server(base_url: Optional[str] = None) -> Dict[str, An
                 return {
                     "running": True,
                     "connected": True,
+                    "status": data.get("status", "healthy"),
                     "url": url,
-                    "adapter_loaded": data.get("adapter_loaded", True),
-                    "active_model": data.get("active_model", "Qwen/Qwen3-1.7B"),
+                    "adapter_loaded": bool(data.get("adapter_loaded", data.get("adapter") is not None)),
+                    "active_model": data.get("active_model") or data.get("model") or "Qwen/Qwen3-1.7B",
                     "details": data
                 }
     except Exception as exc:
@@ -170,6 +171,14 @@ def get_versioned_telemetry(repo_root: Optional[Path] = None) -> Dict[str, Any]:
             "eval_file": artifacts_dir / "evaluation_report_gen3.json",
             "manifest_file": processed_dir / "manifest_gen3.json",
         },
+        4: {
+            "name": "Gen 4 (1.7B)",
+            "base_model": "Qwen/Qwen3-1.7B",
+            "dir": artifacts_dir / "qwen3-17b-gen4-qlora",
+            "summary_file": artifacts_dir / "qwen3-17b-gen4-qlora" / "training_summary.json",
+            "eval_file": artifacts_dir / "evaluation_report_gen4.json",
+            "manifest_file": processed_dir / "manifest_gen4.json",
+        },
     }
 
     generations_data: Dict[str, Any] = {}
@@ -213,6 +222,7 @@ def get_versioned_telemetry(repo_root: Optional[Path] = None) -> Dict[str, Any]:
             "adapter_available": has_adapter_files,
             "summary": summary if is_valid_summary else None,
             "eval_report": eval_data,
+            "manifest": manifest,
             "manifest_status": m_status,
         }
 
