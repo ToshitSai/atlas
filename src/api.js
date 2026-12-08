@@ -361,6 +361,19 @@ export async function uploadRagDocument(file, workflow = 'knowledge_base') {
   });
 }
 
+export async function fetchVoiceConfig() {
+  return safeFetchJson(`${API_BASE}/voice/config`);
+}
+
+export async function transcribeVoiceAudio(audioBlob, filename = 'voice.webm') {
+  const formData = new FormData();
+  formData.append('file', audioBlob, filename);
+  return safeFetchJson(`${API_BASE}/voice/transcribe`, {
+    method: 'POST',
+    body: formData,
+  });
+}
+
 export function getDocumentDownloadUrl(fileId) {
   return `${API_BASE}/files/${encodeURIComponent(fileId)}/download`;
 }

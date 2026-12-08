@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
 import { uploadRagDocument } from "../api";
+import { useVoiceInput } from "../hooks/useVoiceInput";
 import { MAX_UPLOAD_FILE_BYTES, formatOversizedFileError, formatUploadError } from "../utils/uploadLimits";
 import AttachmentArea from "./AttachmentArea";
 import ImageLightbox from "./ImageLightbox";
@@ -193,93 +194,19 @@ export default function AtlasHomeScreen(props) {
   var attachmentNotice = attachmentNoticeState[0];
   var setAttachmentNotice = attachmentNoticeState[1];
   var pendingSendRef = useRef(null);
-  var listeningState = useState(false);
-  var isListening = listeningState[0];
-  var setIsListening = listeningState[1];
-  var speechErrorState = useState("");
-  var speechError = speechErrorState[0];
-  var setSpeechError = speechErrorState[1];
-  var recognitionRef = useRef(null);
-  var baseVoiceTextRef = useRef("");
-
-  useEffect(function () {
-    return function () {
-      if (recognitionRef.current) {
-        try { recognitionRef.current.abort(); } catch (e) {}
-        recognitionRef.current = null;
-      }
-    };
-  }, []);
-
-  function stopListening() {
-    if (recognitionRef.current) {
-      try { recognitionRef.current.stop(); } catch (e) {
-        try { recognitionRef.current.abort(); } catch (err) {}
-      }
-      recognitionRef.current = null;
-    }
-    setIsListening(false);
-  }
-
-  function toggleListening(e) {
-    if (e && typeof e.preventDefault === "function") e.preventDefault();
-    setSpeechError("");
-    var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      setSpeechError("Voice input is not supported in this browser.");
-      return;
-    }
-    if (isListening) {
-      stopListening();
-      return;
-    }
-    try {
-      var recog = new SpeechRecognition();
-      recog.continuous = true;
-      recog.interimResults = true;
-      recog.lang = "en-US";
-      baseVoiceTextRef.current = query ? (query.endsWith(" ") ? query : query + " ") : "";
-
-      recog.onstart = function () {
-        setIsListening(true);
-        setSpeechError("");
-      };
-      recog.onresult = function (event) {
-        var interim = "";
-        var finalTxt = "";
-        for (var i = event.resultIndex; i < event.results.length; i++) {
-          if (event.results[i].isFinal) {
-            finalTxt += event.results[i][0].transcript;
-          } else {
-            interim += event.results[i][0].transcript;
-          }
-        }
-        if (finalTxt) {
-          baseVoiceTextRef.current += finalTxt + " ";
-        }
-        setQuery(baseVoiceTextRef.current + interim);
-      };
-      recog.onerror = function (event) {
-        if (event.error === "not-allowed") {
-          setSpeechError("Microphone permission denied. Please allow microphone access.");
-        } else if (event.error !== "no-speech") {
-          setSpeechError("Voice input error (" + event.error + ").");
-        }
-        stopListening();
-      };
-      recog.onend = function () {
-        setIsListening(false);
-        recognitionRef.current = null;
-      };
-      recognitionRef.current = recog;
-      recog.start();
+  var voice = useVoiceInput({
+    text: query,
+    setText: setQuery,
+    onFocusInput: function () {
       if (textareaRef.current) textareaRef.current.focus();
-    } catch (err) {
-      setIsListening(false);
-      recognitionRef.current = null;
-      setSpeechError("Could not start voice input. Please try again.");
-    }
-  }
+    },
+  });
+  var isListening = voice.isListening;
+  var isTranscribing = voice.isTranscribing;
+  var speechError = voice.speechError;
+  var setSpeechError = voice.setSpeechError;
+  var toggleListening = voice.toggleListening;
+  var stopListening = voice.stopListening;
 
   useEffect(function () {
     if (!pendingSendRef.current) return;
@@ -1219,13 +1146,14 @@ export default function AtlasHomeScreen(props) {
             {/* d) Qwen-style Voice (when empty) -> Send (when typing/attached) button */}
             {(function () {
               var hasDraftOrAttachment = Boolean((query && query.trim()) || attachments.length > 0);
-              var showSend = hasDraftOrAttachment && !isListening;
+              var showSend = hasDraftOrAttachment && !isListening && !isTranscribing;
               return (
                 <motion.button
                   type={showSend ? "submit" : "button"}
                   onClick={showSend ? undefined : toggleListening}
-                  aria-label={isListening ? "Stop voice input" : (showSend ? "Send" : "Voice input")}
-                  title={isListening ? "Stop listening" : (showSend ? "Send (Enter)" : "Click to speak")}
+                  disabled={isTranscribing}
+                  aria-label={isTranscribing ? "Transcribing voice" : (isListening ? "Stop voice input" : (showSend ? "Send" : "Voice input"))}
+                  title={isTranscribing ? "Transcribing with AssemblyAI…" : (isListening ? "Stop listening" : (showSend ? "Send (Enter)" : "Click to speak"))}
                   whileHover={{ scale: 1.08 }}
                   whileTap={{ scale: 0.92 }}
                   style={{
@@ -1237,13 +1165,16 @@ export default function AtlasHomeScreen(props) {
                     display: "inline-flex",
                     alignItems: "center",
                     justifyContent: "center",
-                    cursor: "pointer",
+                    cursor: isTranscribing ? "wait" : "pointer",
                     marginLeft: 6,
                     flexShrink: 0,
+                    opacity: isTranscribing ? 0.75 : 1,
                     boxShadow: isListening ? "0 0 0 4px rgba(241,90,58,0.22)" : "none",
                   }}
                 >
-                  {isListening ? (
+                  {isTranscribing ? (
+                    <span style={{ width: 12, height: 12, borderRadius: "50%", border: "2px solid " + TOKENS.yellow, borderTopColor: "transparent", display: "block", animation: "spin 0.8s linear infinite" }} />
+                  ) : isListening ? (
                     <span style={{ width: 11, height: 11, borderRadius: 2, backgroundColor: "#FFFFFF", display: "block" }} />
                   ) : showSend ? (
                     <IconArrowUp size={15} color={TOKENS.yellow} />

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { uploadRagDocument } from '../api';
+import { useVoiceInput } from '../hooks/useVoiceInput';
 import { MAX_UPLOAD_FILE_BYTES, formatOversizedFileError, formatUploadError } from '../utils/uploadLimits';
 
 /**
@@ -27,31 +28,26 @@ export default function QuestionComposer({
   isEmptyState = false,
 }) {
   const [text, setText] = useState('');
-  const [isListening, setIsListening] = useState(false);
-  const [speechError, setSpeechError] = useState(null);
   const [attachments, setAttachments] = useState([]);
   const [attachmentNotice, setAttachmentNotice] = useState('');
   const [isDragging, setIsDragging] = useState(false);
 
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
-  const recognitionRef = useRef(null);
-  const baseTextRef = useRef('');
   const pendingSendRef = useRef(null);
 
-  // Clean up SpeechRecognition on unmount
-  useEffect(() => {
-    return () => {
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.abort();
-        } catch (e) {
-          // ignore cleanup errors
-        }
-        recognitionRef.current = null;
-      }
-    };
-  }, []);
+  const {
+    isListening,
+    isTranscribing,
+    speechError,
+    setSpeechError,
+    toggleListening,
+    stopListening,
+  } = useVoiceInput({
+    text,
+    setText,
+    onFocusInput: () => textareaRef.current?.focus(),
+  });
 
   // Cmd/Ctrl+K keyboard shortcut to focus the input
   useEffect(() => {
@@ -81,100 +77,6 @@ export default function QuestionComposer({
       textareaRef.current.style.overflowY = textareaRef.current.scrollHeight > maxHeight ? 'auto' : 'hidden';
     }
   }, [text]);
-
-  // Stop active speech recognition safely
-  const stopListening = useCallback(() => {
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch (e) {
-        try { recognitionRef.current.abort(); } catch (err) {}
-      }
-      recognitionRef.current = null;
-    }
-    setIsListening(false);
-  }, []);
-
-  // Toggle speech recognition session with proper event lifecycle
-  const toggleListening = (e) => {
-    if (e) e.preventDefault();
-    setSpeechError(null);
-
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-
-    if (!SpeechRecognition) {
-      setSpeechError('Voice recognition is not supported in this browser. Please type your question.');
-      return;
-    }
-
-    if (isListening) {
-      stopListening();
-      return;
-    }
-
-    try {
-      const recog = new SpeechRecognition();
-      recog.continuous = true;
-      recog.interimResults = true;
-      recog.lang = 'en-US';
-
-      baseTextRef.current = text ? (text.endsWith(' ') ? text : text + ' ') : '';
-
-      recog.onstart = () => {
-        setIsListening(true);
-        setSpeechError(null);
-      };
-
-      recog.onresult = (event) => {
-        let interim = '';
-        let final = '';
-
-        for (let i = event.resultIndex; i < event.results.length; ++i) {
-          if (event.results[i].isFinal) {
-            final += event.results[i][0].transcript;
-          } else {
-            interim += event.results[i][0].transcript;
-          }
-        }
-
-        if (final) {
-          baseTextRef.current += final + ' ';
-        }
-
-        setText(baseTextRef.current + interim);
-      };
-
-      recog.onerror = (event) => {
-        console.warn('Speech recognition error:', event.error);
-        if (event.error === 'not-allowed') {
-          setSpeechError('Microphone permission denied. Please allow microphone access in browser settings.');
-        } else if (event.error === 'no-speech') {
-          // ignore no-speech
-        } else {
-          setSpeechError(`Voice input error (${event.error}). Please type your question.`);
-        }
-        stopListening();
-      };
-
-      recog.onend = () => {
-        setIsListening(false);
-        recognitionRef.current = null;
-      };
-
-      recognitionRef.current = recog;
-      recog.start();
-      textareaRef.current?.focus();
-    } catch (err) {
-      console.warn('Failed to start speech recognition:', err);
-      setIsListening(false);
-      recognitionRef.current = null;
-      if (err.name === 'NotAllowedError') {
-        setSpeechError('Microphone permission denied. Please enable microphone access in browser settings.');
-      } else {
-        setSpeechError('Could not start voice recognition. Please try again.');
-      }
-    }
-  };
 
   // Upload and process files with granular lifecycle states
   const processFiles = async (fileList) => {
@@ -658,6 +560,19 @@ export default function QuestionComposer({
                   className="w-8 h-8 rounded-full bg-[var(--text-main)] hover:scale-105 text-[var(--accent-yellow,#FFD426)] flex items-center justify-center transition-all duration-200 shrink-0 cursor-pointer"
                 >
                   <span className="w-3 h-3 rounded-sm bg-current" />
+                </button>
+              );
+            }
+            if (isTranscribing) {
+              return (
+                <button
+                  type="button"
+                  disabled
+                  aria-label="Transcribing voice"
+                  title="Transcribing with AssemblyAI…"
+                  className="w-8 h-8 rounded-full bg-[var(--text-main)] text-[var(--accent-yellow,#FFD426)] flex items-center justify-center shrink-0 cursor-wait opacity-75"
+                >
+                  <span className="w-3 h-3 rounded-full border-2 border-current border-t-transparent animate-spin" />
                 </button>
               );
             }

@@ -167,7 +167,7 @@ class AnonymousSessionMiddleware(BaseHTTPMiddleware):
 
         # Request-size guard: 1MB for normal JSON calls, 50MB for file upload routes.
         is_upload = (
-            path in ("/api/files", "/api/documents", "/api/files/analyze")
+            path in ("/api/files", "/api/documents", "/api/files/analyze", "/api/voice/transcribe")
             or path.startswith("/api/files")
             or path.startswith("/api/documents")
         )
@@ -735,6 +735,44 @@ def config_status():
             "scrapeDoConfigured": bool(os.environ.get("SCRAPE_DO_API_KEY")),
         },
     }
+
+@app.get("/api/voice/config")
+def voice_config():
+    """Return secret-free speech-to-text configuration status."""
+    from backend.voice_service import is_assemblyai_configured
+    configured = is_assemblyai_configured()
+    return {
+        "configured": configured,
+        "provider": "assemblyai" if configured else "browser",
+    }
+
+
+@app.post("/api/voice/transcribe")
+async def transcribe_voice(file: UploadFile = File(...)):
+    """Transcribe recorded microphone audio via AssemblyAI."""
+    from backend.voice_service import (
+        MAX_VOICE_AUDIO_BYTES,
+        VoiceNotConfiguredError,
+        VoiceTranscriptionError,
+        transcribe_audio_bytes,
+    )
+    content = await _read_upload_limited(file, MAX_VOICE_AUDIO_BYTES)
+    try:
+        return await asyncio.to_thread(
+            transcribe_audio_bytes,
+            content,
+            filename=file.filename or "voice.webm",
+        )
+    except VoiceNotConfiguredError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": str(exc), "error": str(exc), "fallback": "browser"},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except VoiceTranscriptionError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
 
 @app.get("/api/settings")
 def get_settings(request: Request):
