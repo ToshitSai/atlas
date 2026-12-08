@@ -1780,11 +1780,17 @@ async def chat_stream_endpoint(payload: dict, request: Request):
 
 
     def run_chat():
+        from backend.llm import StreamInterruptedError
         try:
             result_box["result"] = asyncio.run(
                 chat_endpoint(payload, request, activity_callback=publish, token_callback=publish_token,
                               cancel_check=cancel_event.is_set)
             )
+        except StreamInterruptedError as int_err:
+            logger.warning("[CHAT STREAM INTERRUPTED] provider=%s", int_err.provider or "unknown")
+            result_box["error"] = "The response stream was interrupted before completion. Partial output is preserved above; please retry."
+            result_box["interrupted"] = True
+            result_box["partial_text"] = result_box.get("streamed_text") or int_err.partial_text
         except HTTPException as http_exc:
             # An intended, user-facing rejection (e.g. message too long, rate
             # limit). Its detail is safe to surface verbatim.
@@ -1840,7 +1846,11 @@ async def chat_stream_endpoint(payload: dict, request: Request):
         # emit a final event after an error, otherwise the client can promote
         # incomplete text to a completed answer.
         if result_box.get("error"):
-            yield f"event: error\ndata: {json.dumps({'error': result_box['error'], 'timestamp': int(time.time() * 1000)})}\n\n"
+            err_payload = {"error": result_box["error"], "timestamp": int(time.time() * 1000)}
+            if result_box.get("interrupted"):
+                err_payload["incomplete"] = True
+                err_payload["partialText"] = result_box.get("partial_text") or delivered_text
+            yield f"event: error\ndata: {json.dumps(err_payload)}\n\n"
         else:
             result = result_box.get("result") or {}
             # The answer is normally streamed live via answer_delta while the

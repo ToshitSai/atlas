@@ -35,6 +35,15 @@ _LLM_TELEMETRY = {"submitted": 0, "completed": 0, "timeouts": 0, "overloaded": 0
                   "retries": 0, "queue_wait_ms": 0.0, "execution_ms": 0.0}
 
 
+class StreamInterruptedError(RuntimeError):
+    """Raised when a provider stream disconnects after emitting visible tokens."""
+
+    def __init__(self, message: str, partial_text: str = "", provider: str = ""):
+        super().__init__(message)
+        self.partial_text = partial_text
+        self.provider = provider
+
+
 def get_llm_telemetry() -> Dict[str, Any]:
     """Return aggregate, secret-free execution telemetry for health/ops views."""
     with _TELEMETRY_LOCK:
@@ -833,7 +842,9 @@ def stream_openai_api(prompt: str, system_prompt: Optional[str] = None, timeout:
                     _emit(on_token, delta)
     except Exception as e:
         print(f"[LLM Stream Warning] OpenAI streaming failed: {e}")
-        return "".join(chunks) if chunks else None
+        if chunks:
+            raise StreamInterruptedError(f"OpenAI stream interrupted: {type(e).__name__}", partial_text="".join(chunks), provider="openai") from e
+        return None
     text = "".join(chunks)
     return text or None
 
@@ -873,7 +884,9 @@ def stream_mistral_api(prompt: str, system_prompt: Optional[str] = None, timeout
                     _emit(on_token, delta)
     except Exception as e:
         print(f"[LLM Stream Warning] Mistral streaming failed: {e}")
-        return "".join(chunks) if chunks else None
+        if chunks:
+            raise StreamInterruptedError(f"Mistral stream interrupted: {type(e).__name__}", partial_text="".join(chunks), provider="mistral") from e
+        return None
     text = "".join(chunks)
     return text or None
 
@@ -923,7 +936,9 @@ def stream_local_api(prompt: str, system_prompt: Optional[str] = None, timeout: 
         return full if full.strip() else None
     except Exception as exc:
         print(f"[LLM Stream Warning] local failed ({type(exc).__name__})")
-        return "".join(chunks) if chunks else None
+        if chunks:
+            raise StreamInterruptedError(f"Local stream interrupted: {type(exc).__name__}", partial_text="".join(chunks), provider="local") from exc
+        return None
 
 
 def stream_anthropic_api(prompt: str, system_prompt: Optional[str] = None, timeout: int = _DEFAULT_TIMEOUT,
@@ -956,7 +971,9 @@ def stream_anthropic_api(prompt: str, system_prompt: Optional[str] = None, timeo
                         _emit(on_token, t)
     except Exception as e:
         print(f"[LLM Stream Warning] Anthropic streaming failed: {e}")
-        return "".join(chunks) if chunks else None
+        if chunks:
+            raise StreamInterruptedError(f"Anthropic stream interrupted: {type(e).__name__}", partial_text="".join(chunks), provider="anthropic") from e
+        return None
     text = "".join(chunks)
     return text or None
 
@@ -1127,13 +1144,11 @@ def _stream_openai(prompt: str, system_prompt: Optional[str], on_token: Callable
                         on_token(delta)
                 except Exception:
                     pass
-    except Exception:
+    except Exception as exc:
         # Commitment: once tokens have reached the client, a mid-stream drop must
-        # not trigger a restart on another provider (that would duplicate text the
-        # user already saw). Return the partial answer; only a pre-token failure
-        # (nothing collected) propagates so the caller can fall through.
+        # never switch providers or look complete. Surface StreamInterruptedError.
         if collected:
-            return "".join(collected)
+            raise StreamInterruptedError(f"OpenAI stream interrupted: {type(exc).__name__}", partial_text="".join(collected), provider="openai") from exc
         raise
     res = "".join(collected)
     return res if res.strip() else None
@@ -1186,7 +1201,7 @@ def _stream_gemini(prompt: str, system_prompt: Optional[str], on_token: Callable
                 return res
         except Exception as e:
             if collected:
-                return "".join(collected)
+                raise StreamInterruptedError(f"Gemini stream interrupted: {type(e).__name__}", partial_text="".join(collected), provider="gemini") from e
             print(f"[LLM Stream Warning] Gemini ({model}) stream attempt failed: {e}")
             continue
     return None
@@ -1221,9 +1236,9 @@ def _stream_anthropic(prompt: str, system_prompt: Optional[str], on_token: Calla
                             on_token(delta)
                 except Exception:
                     pass
-    except Exception:
+    except Exception as exc:
         if collected:
-            return "".join(collected)
+            raise StreamInterruptedError(f"Anthropic stream interrupted: {type(exc).__name__}", partial_text="".join(collected), provider="anthropic") from exc
         raise
     res = "".join(collected)
     return res if res.strip() else None
@@ -1354,13 +1369,20 @@ def _query_llm_stream_impl(
                 return cleaned_res
             if emitted:
                 record_provider_outcome(name, False, "partial_stream")
-                return res.strip() if isinstance(res, str) and res.strip() else None
+                raise StreamInterruptedError("Stream ended without completion", partial_text=res.strip() if isinstance(res, str) else "", provider=name)
             record_provider_outcome(name, False, "empty")
+        except StreamInterruptedError as int_err:
+            tail = stream_filter.flush()
+            if tail:
+                emitted = True
+                on_token(tail)
+            record_provider_outcome(name, False, "stream_interrupted")
+            raise int_err
         except Exception as err:
             print(f"[LLM STREAM WARNING] {name} failed: {err}")
             record_provider_outcome(name, False, type(err).__name__)
             if emitted:
-                return None
+                raise StreamInterruptedError(f"Stream interrupted ({type(err).__name__})", provider=name) from err
 
     # Fallback to non-streaming query_llm only if no tokens reached the client yet
     if not emitted:
@@ -1434,6 +1456,8 @@ def _query_llm_impl(
                     "provider": provider,
                     "model": "streamed"
                 }
+        except StreamInterruptedError:
+            raise
         except Exception as stream_err:
             print(f"[QUERY_LLM STREAM DELEGATION WARNING]: {stream_err}")
 

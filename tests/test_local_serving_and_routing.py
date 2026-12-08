@@ -173,15 +173,15 @@ def test_15_16_pre_and_post_token_failure_behavior(monkeypatch):
     assert res == "cloud"
     assert len(openai_called) == 1
 
-    # Post-token failure -> preserves partial output, NEVER restarts OpenAI
+    # Post-token failure -> preserves partial output, raises StreamInterruptedError, NEVER restarts OpenAI
     openai_called.clear()
     def partial_local(prompt, sys_p, timeout=None, max_tokens=None, on_token=None):
         on_token("partial ")
         raise RuntimeError("mid-stream drop")
     monkeypatch.setattr(llm_mod, "stream_local_api", partial_local)
     deltas2 = []
-    res2 = llm_mod.query_llm_stream("Hi", on_token=deltas2.append)
-    assert res2 is None
+    with pytest.raises(llm_mod.StreamInterruptedError):
+        llm_mod.query_llm_stream("Hi", on_token=deltas2.append)
     assert deltas2 == ["partial "]
     assert openai_called == []
 

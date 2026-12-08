@@ -78,12 +78,22 @@ export default function QuestionComposer({
     }
   }, [text]);
 
+  const cancelQueuedSend = useCallback((reason) => {
+    if (!pendingSendRef.current) return false;
+    pendingSendRef.current = null;
+    setAttachmentNotice(reason || 'Queued send canceled because the draft or attachments changed. Press Send when ready.');
+    return true;
+  }, []);
+
   // Upload and process files with granular lifecycle states
   const processFiles = async (fileList) => {
     if (!fileList || fileList.length === 0) return;
+    if (!cancelQueuedSend('Queued send canceled because attachments changed. Press Send when ready.')) {
+      setAttachmentNotice('');
+    }
 
     const files = Array.from(fileList);
-    for (const file of files) {
+    await Promise.all(files.map(async (file) => {
       const tempId = `temp-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
       const ext = file.name.split('.').pop().toLowerCase();
       const isImg = ['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext);
@@ -91,7 +101,6 @@ export default function QuestionComposer({
       // Pre-validation: Check for unsupported videos or legacy binary formats
       const isVideo = ['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv', 'm4v', 'flv'].includes(ext);
       const isLegacyOffice = ['doc', 'xls', 'ppt'].includes(ext);
-      setAttachmentNotice('');
 
       if (isVideo) {
         setAttachments((prev) => [...prev, {
@@ -107,7 +116,7 @@ export default function QuestionComposer({
           category: 'unsupported_video',
           error: `Video files (.${ext}) are not supported. Please attach a document or still image.`,
         }]);
-        continue;
+        return;
       }
 
       if (isLegacyOffice) {
@@ -125,7 +134,7 @@ export default function QuestionComposer({
           category: 'legacy_format',
           error: `Legacy .${ext} is not supported. Please save as modern .${modernExt} and re-upload.`,
         }]);
-        continue;
+        return;
       }
 
       if (file.size > MAX_UPLOAD_FILE_BYTES) {
@@ -142,7 +151,7 @@ export default function QuestionComposer({
           category: 'oversized_file',
           error: formatOversizedFileError(file.size),
         }]);
-        continue;
+        return;
       }
 
       const newAttachment = {
@@ -208,7 +217,7 @@ export default function QuestionComposer({
           return a;
         }));
       }
-    }
+    }));
   };
 
   const retryAttachment = async (tempId) => {
@@ -219,7 +228,7 @@ export default function QuestionComposer({
     if (['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv'].includes(ext)) return;
     if (['doc', 'xls', 'ppt'].includes(ext)) return;
 
-    setAttachmentNotice('');
+    cancelQueuedSend('Queued send canceled while retrying attachment. Press Send when ready.');
     setAttachments((prev) => prev.map((a) => a.tempId === tempId ? { ...a, status: 'UPLOADING', stage: 'uploading', error: null } : a));
 
     const tExtract = setTimeout(() => {
@@ -286,6 +295,7 @@ export default function QuestionComposer({
   };
 
   const removeAttachment = (tempId) => {
+    cancelQueuedSend('Queued send canceled because an attachment was removed. Press Send when ready.');
     setAttachments((prev) => prev.filter((a) => a.tempId !== tempId));
   };
 
@@ -301,7 +311,10 @@ export default function QuestionComposer({
     }
 
     if (hasInFlight) {
-      pendingSendRef.current = trimmed || '__ATT_ONLY__';
+      pendingSendRef.current = {
+        text: trimmed,
+        attachmentIds: attachments.map((a) => a.tempId),
+      };
       setAttachmentNotice('Waiting for attachment to finish processing…');
       return;
     }
@@ -334,7 +347,7 @@ export default function QuestionComposer({
         setAttachments([]);
         setAttachmentNotice('');
         if (textareaRef.current) {
-          textareaRef.current.style.height = 'auto';
+          textareaRef.current.style.height = '24px';
         }
       },
       { attachments: cleanAttachments }
@@ -346,7 +359,7 @@ export default function QuestionComposer({
     const hasFailed = attachments.some((a) => a.status === 'FAILED');
 
     if (!pendingSendRef.current) {
-      if (!hasInFlight && !hasFailed) {
+      if (!hasInFlight && !hasFailed && attachmentNotice && !attachmentNotice.startsWith('Queued send canceled')) {
         setAttachmentNotice('');
       }
       return;
@@ -359,10 +372,19 @@ export default function QuestionComposer({
       return;
     }
     const queued = pendingSendRef.current;
+    const currentIds = attachments.map((a) => a.tempId);
+    const sameAttachments =
+      currentIds.length === queued.attachmentIds.length &&
+      currentIds.every((id, idx) => id === queued.attachmentIds[idx]);
+    if (!sameAttachments) {
+      pendingSendRef.current = null;
+      setAttachmentNotice('Queued send canceled because attachments changed. Press Send when ready.');
+      return;
+    }
     pendingSendRef.current = null;
     setAttachmentNotice('');
-    submitWithReadyAttachments(queued === '__ATT_ONLY__' ? '' : queued);
-  }, [attachments, submitWithReadyAttachments]);
+    submitWithReadyAttachments(queued.text);
+  }, [attachments, attachmentNotice, submitWithReadyAttachments]);
 
   const handleSubmit = (e) => {
     if (e) e.preventDefault();
@@ -528,7 +550,10 @@ export default function QuestionComposer({
         <textarea
           ref={textareaRef}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            cancelQueuedSend('Queued send canceled because you edited the draft. Press Send when ready.');
+            setText(e.target.value);
+          }}
           onKeyDown={handleKeyDown}
           placeholder={
             placeholder ||

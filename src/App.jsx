@@ -948,7 +948,12 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
       setConversationTurns((prev) => prev.map((turn) => {
         if (turn.id !== turnId) return turn;
         if (turn.answer && turn.answer.trim().length > 0) {
-          return { ...turn, isLoading: false };
+          return {
+            ...turn,
+            isLoading: false,
+            incomplete: true,
+            error: typeof err?.message === 'string' ? err.message : 'Response interrupted before completion',
+          };
         }
         return {
           ...turn,
@@ -956,10 +961,10 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
           error: typeof err?.message === 'string' ? err.message : 'Error generating response'
         };
       }));
-      setSessionState(() => (streamedAnyText ? 'COMPLETE' : 'FAILED'));
+      setSessionState('FAILED');
       setErrorFeedback(() => {
-        if (streamedAnyText) return null;
-        return err?.name === 'TypeError' ? 'Connection lost' : `Submission failed: ${err.message || 'Unknown error'}`;
+        if (err?.name === 'TypeError') return 'Connection lost';
+        return typeof err?.message === 'string' ? err.message : 'Submission failed';
       });
     } finally {
       if (requestControllerRef.current === requestController) {
