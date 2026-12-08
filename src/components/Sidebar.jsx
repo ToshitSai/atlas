@@ -4,18 +4,18 @@ import { motion } from "framer-motion";
 var TOKENS = {
   sans: '"Inter","Segoe UI",-apple-system,system-ui,sans-serif',
   mono: '"SF Mono",ui-monospace,Menlo,monospace',
-  bg: "#F4F4F2",
-  card: "#FFFFFF",
-  ink: "#0D0C0A",
-  ink2: "#44403B",
-  ink3: "#A8A29E",
-  line: "#E9E7E1",
-  yellow: "#FFD800",
-  amber: "#B8890A",
-  amberBright: "#FFB000",
-  hover: "rgba(0,0,0,0.035)",
-  chip: "#FCF7DF",
-  backdrop: "#E9E7E1",
+  bg: "var(--bg-left-nav, #F4F4F2)",
+  card: "var(--surface, #FFFFFF)",
+  ink: "var(--text-main, #0D0C0A)",
+  ink2: "var(--text-body, #44403B)",
+  ink3: "var(--text-muted, #A8A29E)",
+  line: "var(--border-subtle, #E9E7E1)",
+  yellow: "var(--accent-yellow, #FFD800)",
+  amber: "var(--accent-amber, #B8890A)",
+  amberBright: "var(--accent-yellow, #FFB000)",
+  hover: "var(--surface-hover, rgba(0,0,0,0.035))",
+  chip: "var(--surface-alt, #FCF7DF)",
+  backdrop: "var(--border-subtle, #E9E7E1)",
 };
 
 var LOGO_TILES = [
@@ -598,7 +598,7 @@ export default function Sidebar(props) {
                       style={{
                         border: "none",
                         background: TOKENS.ink,
-                        color: "#fff",
+                        color: TOKENS.card,
                         borderRadius: 5,
                         fontSize: 10.5,
                         padding: "3px 6px",
@@ -694,7 +694,7 @@ export default function Sidebar(props) {
                         flexShrink: 0,
                       }}
                     >
-                      <IconPencil size={11} color="currentColor" />
+                      <IconPen size={11} color="currentColor" />
                     </button>
                   )}
                   {cid && typeof onDeleteHistoryItem === "function" && (
