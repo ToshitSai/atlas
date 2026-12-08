@@ -953,11 +953,6 @@ export default function AtlasLanding({
                               <span style={{ fontSize: '13.5px', fontWeight: active ? 600 : 500 }}>{opt.label}</span>
                               <span style={{ fontSize: '11.5px', color: 'var(--text-secondary, #78746C)' }}>{opt.desc}</span>
                             </div>
-                            {active && (
-                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                                <polyline points="20 6 9 17 4 12" />
-                              </svg>
-                            )}
                           </button>
                         );
                       })}
@@ -1116,9 +1111,9 @@ function ConversationThread({
 
               {/* STREAMING / ANSWER CONTENT */}
               {turn.isLoading && !turn.answer ? (
-                <div className="flex items-center gap-2 py-3 text-sm text-[var(--text-muted)]">
-                  <span className="inline-block h-2 w-2 rounded-full bg-[var(--accent-yellow)] animate-pulse" />
-                  <span>Synthesizing verified response…</span>
+                <div className="flex items-center gap-2.5 py-2.5 text-sm">
+                  <span className="inline-flex h-2 w-2 rounded-full bg-[var(--text-secondary)] animate-pulse" />
+                  <span className="atlas-thinking-shimmer font-medium">Synthesizing verified response…</span>
                 </div>
               ) : (
                 <ProgressiveMarkdown

@@ -1163,9 +1163,6 @@ export default function AtlasHomeScreen(props) {
                         }}
                       >
                         <span>{opt.label}</span>
-                        {active && (
-                          <span style={{ fontSize: 12, color: TOKENS.ink }}>{"\u2713"}</span>
-                        )}
                       </button>
                     );
                   })}
