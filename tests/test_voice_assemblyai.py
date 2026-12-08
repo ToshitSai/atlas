@@ -53,6 +53,8 @@ def test_voice_transcribe_assemblyai_flow(monkeypatch):
         if url.endswith("/v2/upload"):
             return FakeResp({"upload_url": "https://cdn.assemblyai.com/upload/abc"})
         if url.endswith("/v2/transcript"):
+            body = json.loads(req.data.decode("utf-8"))
+            assert body.get("language_code") == "en"
             return FakeResp({"id": "tx-123", "status": "queued"})
         if url.endswith("/v2/transcript/tx-123"):
             return FakeResp({"id": "tx-123", "status": "completed", "text": "Explain quantum tunneling."})

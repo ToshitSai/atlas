@@ -70,10 +70,11 @@ def transcribe_audio_bytes(
     if not upload_url:
         raise VoiceTranscriptionError("AssemblyAI upload did not return an upload_url.")
 
-    # 2. Request transcription
+    # 2. Request transcription (default to English to avoid auto-detection misclassifying short clips)
+    language_code = (os.environ.get("ASSEMBLYAI_LANGUAGE_CODE") or "en").strip() or "en"
     tx_req = urllib.request.Request(
         f"{ASSEMBLYAI_BASE}/transcript",
-        data=json.dumps({"audio_url": upload_url}).encode("utf-8"),
+        data=json.dumps({"audio_url": upload_url, "language_code": language_code}).encode("utf-8"),
         headers={
             "Authorization": key,
             "Content-Type": "application/json",
