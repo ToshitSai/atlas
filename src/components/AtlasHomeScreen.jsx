@@ -134,6 +134,20 @@ function IconPlus(props) {
   );
 }
 
+function IconVoiceWave(props) {
+  var size = props.size || 16;
+  var color = props.color || "currentColor";
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" style={props.style}>
+      <line x1="5" y1="10" x2="5" y2="14" stroke={color} strokeWidth="2.2" strokeLinecap="round" />
+      <line x1="9" y1="7" x2="9" y2="17" stroke={color} strokeWidth="2.2" strokeLinecap="round" />
+      <line x1="13" y1="4" x2="13" y2="20" stroke={color} strokeWidth="2.2" strokeLinecap="round" />
+      <line x1="17" y1="7" x2="17" y2="17" stroke={color} strokeWidth="2.2" strokeLinecap="round" />
+      <line x1="21" y1="10" x2="21" y2="14" stroke={color} strokeWidth="2.2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function IconMicroscope(props) {
   var size = props.size || 13;
   var color = props.color || "currentColor";
@@ -179,6 +193,93 @@ export default function AtlasHomeScreen(props) {
   var attachmentNotice = attachmentNoticeState[0];
   var setAttachmentNotice = attachmentNoticeState[1];
   var pendingSendRef = useRef(null);
+  var listeningState = useState(false);
+  var isListening = listeningState[0];
+  var setIsListening = listeningState[1];
+  var speechErrorState = useState("");
+  var speechError = speechErrorState[0];
+  var setSpeechError = speechErrorState[1];
+  var recognitionRef = useRef(null);
+  var baseVoiceTextRef = useRef("");
+
+  useEffect(function () {
+    return function () {
+      if (recognitionRef.current) {
+        try { recognitionRef.current.abort(); } catch (e) {}
+        recognitionRef.current = null;
+      }
+    };
+  }, []);
+
+  function stopListening() {
+    if (recognitionRef.current) {
+      try { recognitionRef.current.stop(); } catch (e) {
+        try { recognitionRef.current.abort(); } catch (err) {}
+      }
+      recognitionRef.current = null;
+    }
+    setIsListening(false);
+  }
+
+  function toggleListening(e) {
+    if (e && typeof e.preventDefault === "function") e.preventDefault();
+    setSpeechError("");
+    var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setSpeechError("Voice input is not supported in this browser.");
+      return;
+    }
+    if (isListening) {
+      stopListening();
+      return;
+    }
+    try {
+      var recog = new SpeechRecognition();
+      recog.continuous = true;
+      recog.interimResults = true;
+      recog.lang = "en-US";
+      baseVoiceTextRef.current = query ? (query.endsWith(" ") ? query : query + " ") : "";
+
+      recog.onstart = function () {
+        setIsListening(true);
+        setSpeechError("");
+      };
+      recog.onresult = function (event) {
+        var interim = "";
+        var finalTxt = "";
+        for (var i = event.resultIndex; i < event.results.length; i++) {
+          if (event.results[i].isFinal) {
+            finalTxt += event.results[i][0].transcript;
+          } else {
+            interim += event.results[i][0].transcript;
+          }
+        }
+        if (finalTxt) {
+          baseVoiceTextRef.current += finalTxt + " ";
+        }
+        setQuery(baseVoiceTextRef.current + interim);
+      };
+      recog.onerror = function (event) {
+        if (event.error === "not-allowed") {
+          setSpeechError("Microphone permission denied. Please allow microphone access.");
+        } else if (event.error !== "no-speech") {
+          setSpeechError("Voice input error (" + event.error + ").");
+        }
+        stopListening();
+      };
+      recog.onend = function () {
+        setIsListening(false);
+        recognitionRef.current = null;
+      };
+      recognitionRef.current = recog;
+      recog.start();
+      if (textareaRef.current) textareaRef.current.focus();
+    } catch (err) {
+      setIsListening(false);
+      recognitionRef.current = null;
+      setSpeechError("Could not start voice input. Please try again.");
+    }
+  }
 
   useEffect(function () {
     if (!pendingSendRef.current) return;
@@ -497,6 +598,9 @@ export default function AtlasHomeScreen(props) {
         workflow: a.workflow || "chat_attachment",
       };
     });
+    if (isListening) {
+      stopListening();
+    }
     if (typeof onSubmitQuery === "function") {
       onSubmitQuery(
         finalPrompt,
@@ -1112,30 +1216,57 @@ export default function AtlasHomeScreen(props) {
               )}
             </div>
 
-            {/* d) Send button */}
-            <motion.button
-              type="submit"
-              aria-label="Send"
-              whileHover={{ scale: 1.08 }}
-              whileTap={{ scale: 0.92 }}
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: "50%",
-                backgroundColor: TOKENS.ink,
-                border: "none",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                cursor: "pointer",
-                marginLeft: 6,
-                flexShrink: 0,
-              }}
-            >
-              <IconArrowUp size={15} color={TOKENS.yellow} />
-            </motion.button>
+            {/* d) Qwen-style Voice (when empty) -> Send (when typing/attached) button */}
+            {(function () {
+              var hasDraftOrAttachment = Boolean((query && query.trim()) || attachments.length > 0);
+              var showSend = hasDraftOrAttachment && !isListening;
+              return (
+                <motion.button
+                  type={showSend ? "submit" : "button"}
+                  onClick={showSend ? undefined : toggleListening}
+                  aria-label={isListening ? "Stop voice input" : (showSend ? "Send" : "Voice input")}
+                  title={isListening ? "Stop listening" : (showSend ? "Send (Enter)" : "Click to speak")}
+                  whileHover={{ scale: 1.08 }}
+                  whileTap={{ scale: 0.92 }}
+                  style={{
+                    width: 36,
+                    height: 36,
+                    borderRadius: "50%",
+                    backgroundColor: isListening ? "#F15A3A" : TOKENS.ink,
+                    border: "none",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                    marginLeft: 6,
+                    flexShrink: 0,
+                    boxShadow: isListening ? "0 0 0 4px rgba(241,90,58,0.22)" : "none",
+                  }}
+                >
+                  {isListening ? (
+                    <span style={{ width: 11, height: 11, borderRadius: 2, backgroundColor: "#FFFFFF", display: "block" }} />
+                  ) : showSend ? (
+                    <IconArrowUp size={15} color={TOKENS.yellow} />
+                  ) : (
+                    <IconVoiceWave size={16} color={TOKENS.yellow} />
+                  )}
+                </motion.button>
+              );
+            })()}
             </div>
           </form>
+          {speechError && (
+            <div style={{ marginTop: 8, padding: "0 12px", fontSize: 12, color: TOKENS.amber, display: "flex", alignItems: "center", justifyContent: "space-between", fontFamily: TOKENS.sans }}>
+              <span>{speechError}</span>
+              <button
+                type="button"
+                onClick={function () { setSpeechError(""); }}
+                style={{ background: "none", border: "none", color: TOKENS.ink2, textDecoration: "underline", cursor: "pointer", fontSize: 12 }}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
         </motion.div>
       </main>
       <ImageLightbox image={previewImage} onClose={function () { setPreviewImage(null); }} />
