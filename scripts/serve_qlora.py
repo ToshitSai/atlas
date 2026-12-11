@@ -27,6 +27,17 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from backend.model_manifest import (
+    ContextLengthExceededError,
+    ModelIdentityError,
+    prepare_prompt_for_context_limit,
+    resolve_runtime_model_identity,
+    validate_adapter_compatibility,
+)
+
 DEFAULT_HF_CACHE = Path.home() / ".cache" / "huggingface" / "hub"
 
 app = FastAPI(title="Atlas Local Qwen Inference Engine", version="1.0.0")
@@ -41,7 +52,13 @@ app.add_middleware(
 model = None
 tokenizer = None
 model_name_loaded = "unknown"
+api_alias_loaded = "qwen3-1.7b-gen4"
+adapter_id_loaded: Optional[str] = None
 adapter_path_loaded: Optional[str] = None
+max_input_tokens_loaded: int = 2048
+max_output_tokens_loaded: int = 512
+model_status_loaded: str = "candidate"
+config_version_loaded: str = "1.0.0"
 device_name = "CPU"
 
 
@@ -97,27 +114,21 @@ def init_engine(
     adapter_dir: Optional[str] = None,
     load_in_4bit: bool = True,
 ):
-    global model, tokenizer, model_name_loaded, adapter_path_loaded, device_name
+    global model, tokenizer, model_name_loaded, api_alias_loaded, adapter_id_loaded
+    global adapter_path_loaded, max_input_tokens_loaded, max_output_tokens_loaded
+    global model_status_loaded, config_version_loaded, device_name
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
     from peft import PeftModel
 
-    # Determine adapter path
-    resolved_adapter = Path(adapter_dir) if adapter_dir else configured_adapter_path()
-    if resolved_adapter and not (resolved_adapter / "adapter_config.json").exists():
-        raise RuntimeError(f"Configured adapter is missing adapter_config.json: {resolved_adapter}")
+    identity = resolve_runtime_model_identity()
+    chosen_base = (model_name or identity["base_model_id"]).strip()
 
-    # Determine base model
-    if model_name:
-        chosen_base = model_name
-    elif resolved_adapter and (resolved_adapter / "adapter_config.json").exists():
-        try:
-            cfg = json.loads((resolved_adapter / "adapter_config.json").read_text(encoding="utf-8"))
-            chosen_base = cfg.get("base_model_name_or_path", "Qwen/Qwen3-0.6B")
-        except Exception:
-            chosen_base = "Qwen/Qwen3-0.6B"
-    else:
-        chosen_base = "Qwen/Qwen3-0.6B"
+    # Resolve adapter only if explicitly passed or configured via env; never select by mtime
+    explicit_adapter = adapter_dir or os.environ.get("ATLAS_ADAPTER_PATH") or os.environ.get("LOCAL_QWEN_ADAPTER")
+    resolved_adapter = Path(explicit_adapter) if explicit_adapter else None
+    if resolved_adapter is not None:
+        validate_adapter_compatibility(resolved_adapter, chosen_base)
 
     resolved_base_path = resolve_model_path(chosen_base)
     print(f"[Inference Server] Loading tokenizer from: {resolved_base_path}", flush=True)
@@ -147,16 +158,23 @@ def init_engine(
     base_model = AutoModelForCausalLM.from_pretrained(resolved_base_path, **load_kwargs)
     base_model.config.use_cache = True
 
-    if resolved_adapter and (resolved_adapter / "adapter_config.json").exists():
+    if resolved_adapter is not None:
         print(f"[Inference Server] Attaching fine-tuned LoRA adapter from: {resolved_adapter}...", flush=True)
         model = PeftModel.from_pretrained(base_model, str(resolved_adapter))
         adapter_path_loaded = str(resolved_adapter)
+        adapter_id_loaded = resolved_adapter.name or identity.get("adapter_id")
     else:
         model = base_model
         adapter_path_loaded = None
+        adapter_id_loaded = None
 
     model.eval()
     model_name_loaded = chosen_base
+    api_alias_loaded = identity["api_model_alias"]
+    max_input_tokens_loaded = int(identity["max_input_tokens"])
+    max_output_tokens_loaded = int(identity["max_output_tokens"])
+    model_status_loaded = str(identity["status"])
+    config_version_loaded = str(identity["config_version"])
     device_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
     print(f"[Inference Server] Ready on {device_name}. Model: {model_name_loaded} | Adapter: {adapter_path_loaded}", flush=True)
 
@@ -186,7 +204,13 @@ def health():
         "status": "healthy" if model is not None else "initializing",
         "engine": "Atlas Local Qwen Server",
         "model": model_name_loaded,
+        "api_alias": api_alias_loaded,
+        "adapter_id": adapter_id_loaded,
         "adapter": adapter_path_loaded,
+        "max_input_tokens": max_input_tokens_loaded,
+        "max_output_tokens": max_output_tokens_loaded,
+        "model_status": model_status_loaded,
+        "config_version": config_version_loaded,
         "device": device_name,
         "supported_parameters": SUPPORTED_GENERATION_PARAMETERS,
         **vram_stats,
@@ -199,12 +223,16 @@ def list_models():
         "object": "list",
         "data": [
             {
-                "id": "local-qwen",
+                "id": api_alias_loaded,
                 "object": "model",
                 "created": int(time.time()),
                 "owned_by": "atlas-local",
                 "root": model_name_loaded,
+                "adapter_id": adapter_id_loaded,
                 "adapter": adapter_path_loaded,
+                "max_input_tokens": max_input_tokens_loaded,
+                "max_output_tokens": max_output_tokens_loaded,
+                "status": model_status_loaded,
                 "supported_parameters": SUPPORTED_GENERATION_PARAMETERS,
             },
             {
@@ -212,6 +240,7 @@ def list_models():
                 "object": "model",
                 "created": int(time.time()),
                 "owned_by": "atlas-local",
+                "max_input_tokens": max_input_tokens_loaded,
             }
         ]
     }
@@ -226,26 +255,30 @@ def chat_completions(req: CompletionRequest):
     from transformers import TextIteratorStreamer
     import threading
 
-    # Format ChatML prompt (disable Qwen3 empty <think> blocks when supported)
-    try:
+    max_new = min(int(req.max_tokens or max_output_tokens_loaded), max_output_tokens_loaded)
+
+    def _render_messages(msgs: List[Dict[str, Any]]) -> str:
         try:
-            prompt = tokenizer.apply_chat_template(
-                req.messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
+            return tokenizer.apply_chat_template(
+                msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False
             )
         except TypeError:
-            prompt = tokenizer.apply_chat_template(req.messages, tokenize=False, add_generation_prompt=True)
+            return tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+
+    try:
+        prompt, _prompt_tokens, _dropped_turns = prepare_prompt_for_context_limit(
+            req.messages,
+            render_fn=_render_messages,
+            count_tokens_fn=lambda text: len(tokenizer(text, add_special_tokens=False).input_ids),
+            max_input_tokens=max_input_tokens_loaded,
+            reserved_output_tokens=max_new,
+        )
+    except ContextLengthExceededError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Failed to apply chat template: {exc}")
 
-    inputs = tokenizer(prompt, return_tensors="pt")
-    # Context window guard (max 2048 tokens to guarantee no OOM during generation)
-    if inputs.input_ids.shape[-1] > 2048:
-        inputs.input_ids = inputs.input_ids[:, -2048:]
-        if "attention_mask" in inputs:
-            inputs.attention_mask = inputs.attention_mask[:, -2048:]
-
-    inputs = inputs.to(model.device)
-    max_new = req.max_tokens or 512
+    inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
     temp = req.temperature if req.temperature is not None else 0.75
     do_sample = temp > 0.01
 

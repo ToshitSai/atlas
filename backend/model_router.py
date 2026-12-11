@@ -32,6 +32,18 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import backend.config  # auto-loads .env into os.environ
 from backend import llm as llm_mod
+from backend.model_manifest import resolve_runtime_model_identity
+
+
+def _local_manifest_defaults() -> Tuple[str, int]:
+    try:
+        ident = resolve_runtime_model_identity()
+        return str(ident.get("api_model_alias") or "qwen3-1.7b-gen4"), int(ident.get("max_input_tokens") or 2048)
+    except Exception:
+        return "qwen3-1.7b-gen4", 2048
+
+
+_LOCAL_DEFAULT_ALIAS, _LOCAL_DEFAULT_CTX = _local_manifest_defaults()
 
 # --------------------------------------------------------------------------- #
 # Task types, complexity, capabilities
@@ -147,7 +159,7 @@ _PROVIDER_PROFILES: List[Tuple[str, str, str, int, int, int, int, int, List[str]
     ("mistral", "MISTRAL_MODEL", "mistral-small-latest", 32000, 1, 2, 2, 2,
      [CAP_GENERAL, CAP_SUMMARIZATION, CAP_WRITING],
      ["cheapest & fastest", "simple general queries"]),
-    ("local", "LOCAL_LLM_MODEL", "qwen3-1.7b-gen4", 32768, 2, 1, 1, 1,
+    ("local", "LOCAL_LLM_MODEL", _LOCAL_DEFAULT_ALIAS, _LOCAL_DEFAULT_CTX, 2, 1, 1, 1,
      [CAP_GENERAL, CAP_WRITING, CAP_SUMMARIZATION],
      ["local OpenAI-compatible inference", "privacy-preserving edge execution"]),
 ]

@@ -1,0 +1,6 @@
+{"category": "general", "prompt": "Why do people enjoy drinking coffee in the morning?", "max_tokens": 110, "temperatures": [0.2, 0.5, 0.7, 0.85]}
+{"category": "explanation", "prompt": "Explain how hash tables work in plain English.", "max_tokens": 120, "temperatures": [0.2, 0.5, 0.7, 0.85]}
+{"category": "creative", "prompt": "Write a short 3-sentence story about a lighthouse keeper.", "max_tokens": 110, "temperatures": [0.2, 0.5, 0.7, 0.85]}
+{"category": "coding", "prompt": "Write a Python function `is_palindrome(s)` that returns True if `s` is a palindrome ignoring case and non-alphanumeric characters, else False. Output Python code.", "max_tokens": 140, "temperatures": [0.2, 0.5, 0.7, 0.85]}
+{"category": "mathematics", "prompt": "What is the derivative of f(x) = 3x^4 - 2x + 7 evaluated at x = 2? Show brief steps and the final number.", "max_tokens": 120, "temperatures": [0.2, 0.5, 0.7, 0.85]}
+{"category": "factual", "prompt": "What is the chemical symbol for gold and its atomic number?", "max_tokens": 80, "temperatures": [0.2, 0.5, 0.7, 0.85]}

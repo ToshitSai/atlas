@@ -595,7 +595,14 @@ def _resolve_local_model_id() -> str:
                     return m
     except Exception:
         pass
-    return (os.environ.get("LOCAL_LLM_MODEL") or "").strip() or "qwen3-1.7b-gen4"
+    env_model = (os.environ.get("LOCAL_LLM_MODEL") or "").strip()
+    if env_model:
+        return env_model
+    try:
+        from backend.model_manifest import resolve_runtime_model_identity
+        return str(resolve_runtime_model_identity().get("api_model_alias") or "qwen3-1.7b-gen4")
+    except Exception:
+        return "qwen3-1.7b-gen4"
 
 
 def default_provider_policy() -> str:

@@ -1,0 +1,9 @@
+{
+  "input_count": 165,
+  "valid_unique_count": 165,
+  "rejected_count": 0,
+  "exact_duplicates": 0,
+  "normalized_prompt_duplicates": 0,
+  "near_duplicates": 0,
+  "rejected_records": []
+}

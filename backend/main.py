@@ -24,7 +24,7 @@ import urllib.error
 import urllib.parse
 import logging
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Mapping
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse, FileResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -53,25 +53,38 @@ BUILD_TIME = os.environ.get("ATLAS_BUILD_TIME") or datetime.now(timezone.utc).is
 # ---------------------------------------------------------------------------
 SESSION_COOKIE = "atlas_sid"
 SESSION_MAX_AGE = 60 * 60 * 24 * 365      # 1 year
-_configured_session_secret = (os.environ.get("SESSION_SIGNING_SECRET") or "").strip()
-if _configured_session_secret:
-    if len(_configured_session_secret.encode("utf-8")) < 32:
-        raise RuntimeError("SESSION_SIGNING_SECRET must contain at least 32 bytes.")
-    SESSION_SIGNING_SECRET = _configured_session_secret.encode("utf-8")
-else:
-    # Derive a persistent 32-byte key from private deployment credentials if
-    # SESSION_SIGNING_SECRET is not explicitly configured; fall back to an
-    # ephemeral 32-byte random secret in local/dev environments.
-    _private_seed = (
-        os.environ.get("DATABASE_URL")
-        or os.environ.get("BLOB_READ_WRITE_TOKEN")
-        or os.environ.get("OPENAI_API_KEY")
-        or ""
-    ).strip()
-    if _private_seed:
-        SESSION_SIGNING_SECRET = hashlib.sha256(f"atlas-sid-v1:{_private_seed}".encode("utf-8")).digest()
-    else:
-        SESSION_SIGNING_SECRET = secrets.token_bytes(32)
+
+
+def resolve_session_signing_secret(env: Optional[Mapping[str, str]] = None) -> bytes:
+    """Resolve the session-signing secret.
+
+    Production requires an explicit, stable SESSION_SIGNING_SECRET (>= 32 bytes)
+    and never derives a key from DATABASE_URL, API keys, or per-process randomness.
+    Non-production development/test runs may use an explicit dev secret or an
+    ephemeral in-memory random key.
+    """
+    src = env if env is not None else os.environ
+    configured = (src.get("SESSION_SIGNING_SECRET") or "").strip()
+    if configured:
+        encoded = configured.encode("utf-8")
+        if len(encoded) < 32:
+            raise RuntimeError("SESSION_SIGNING_SECRET must contain at least 32 bytes.")
+        return encoded
+
+    is_prod = (
+        (src.get("VERCEL_ENV") or "").strip().lower() == "production"
+        or (src.get("ATLAS_ENV") or "").strip().lower() == "production"
+    )
+    if is_prod:
+        raise RuntimeError(
+            "SESSION_SIGNING_SECRET (>= 32 bytes) is required in production. "
+            "Refusing to derive a signing secret from DATABASE_URL, API keys, or random bytes."
+        )
+    # Explicit development-only ephemeral key (never used in production)
+    return secrets.token_bytes(32)
+
+
+SESSION_SIGNING_SECRET = resolve_session_signing_secret()
 MAX_REQUEST_BYTES = 1_000_000             # 1 MB body cap for JSON chat/commands
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024       # 50 MB body cap for file uploads
 MAX_MESSAGE_CHARS = 8000                  # per-message cap (enforced in chat)
@@ -410,7 +423,13 @@ def health_check(request: Request, deep: int = 0, models: int = 0):
     from backend import model_router
     from backend import llm as llm_mod
     from backend.embedding_registry import registry as emb_reg
+    from backend.model_manifest import resolve_runtime_model_identity
     from backend.rag_service import service as rag_svc
+
+    try:
+        model_identity = resolve_runtime_model_identity()
+    except Exception as exc:
+        model_identity = {"error": str(exc)}
 
     llm_configured = llm_mod.any_provider_configured()
     docker_ready = safe_docker_check()
@@ -452,6 +471,7 @@ def health_check(request: Request, deep: int = 0, models: int = 0):
         "databaseDetails": db_diag,
         "llm": llm_configured,
         "llmExecution": get_llm_telemetry(),
+        "modelIdentity": model_identity,
         "modelRouting": model_router.snapshot(),
         "embeddings": {
             "provider": default_profile.provider,

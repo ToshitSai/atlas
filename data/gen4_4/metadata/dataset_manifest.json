@@ -1,0 +1,47 @@
+{
+  "dataset_version": "gen4.4",
+  "created_at": "2026-12-08T09:41:28.167101+00:00",
+  "base_model_target": "Qwen/Qwen3-1.7B",
+  "total_records": 396,
+  "approved_records": 368,
+  "rejected_records": 3,
+  "duplicate_count": 25,
+  "category_distribution": {
+    "coding_debugging": 83,
+    "document_rag": 11,
+    "factual_qa": 5,
+    "general_assistant": 133,
+    "instruction_following": 6,
+    "logical_reasoning": 31,
+    "mathematics": 92,
+    "natural_diversity": 3,
+    "safety_responsible": 2,
+    "summarization_rewriting": 2
+  },
+  "dpo_approved_records": 10,
+  "dpo_category_distribution": {
+    "appropriate_length": 1,
+    "calculation_correctness": 1,
+    "code_correctness": 1,
+    "context_retention": 1,
+    "factual_correctness": 1,
+    "hallucination_avoidance": 1,
+    "instruction_following": 1,
+    "reasoning_quality": 1,
+    "safety_behavior": 1,
+    "user_intent": 1
+  },
+  "split_seed": 42,
+  "hashes": {
+    "train_sha256": "d71f8afbe1ec86f35f1e83a2e5c30c7c44b6ee7f2176690c97fd07854c9e3ff3",
+    "validation_sha256": "d3035a6fe92a2b2ca202d0c688ac4f79fc77d3cc78cdd09c120e6107ed977624",
+    "test_sha256": "888ce48a7a9ed1383ea7e124013409cbc21c0fb55c71c2c0619d91221aab157b"
+  },
+  "sources": [
+    "curated_gen4_4",
+    "data/raw/*",
+    "data/processed/train_gen4_3.jsonl",
+    "data/processed/eval_gen4_3.jsonl"
+  ],
+  "review_completion_status": "curated_seed_ready_for_expansion"
+}

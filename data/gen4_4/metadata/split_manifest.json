@@ -1,0 +1,22 @@
+{
+  "dataset_version": "gen4.4",
+  "seed": 42,
+  "counts": {
+    "train": 294,
+    "validation": 37,
+    "test": 37
+  },
+  "leakage_check": {
+    "train_val_prompt_overlap": 0,
+    "train_test_prompt_overlap": 0,
+    "val_test_prompt_overlap": 0,
+    "train_val_hash_overlap": 0,
+    "train_test_hash_overlap": 0,
+    "val_test_hash_overlap": 0
+  },
+  "hashes": {
+    "train_sha256": "d71f8afbe1ec86f35f1e83a2e5c30c7c44b6ee7f2176690c97fd07854c9e3ff3",
+    "validation_sha256": "d3035a6fe92a2b2ca202d0c688ac4f79fc77d3cc78cdd09c120e6107ed977624",
+    "test_sha256": "888ce48a7a9ed1383ea7e124013409cbc21c0fb55c71c2c0619d91221aab157b"
+  }
+}

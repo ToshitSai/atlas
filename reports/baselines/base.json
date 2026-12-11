@@ -1,0 +1,222 @@
+{
+  "model_name": "base",
+  "base_model": "Qwen/Qwen3-1.7B",
+  "adapter_dir": null,
+  "validation": {
+    "split": "C:\\Users\\Toshit\\Desktop\\Atlas\\data\\gen4_4\\sft\\validation.jsonl",
+    "examples": 37,
+    "evaluated_examples": 37,
+    "supervised_tokens": 11829,
+    "loss": 1.7045,
+    "perplexity": 5.4985
+  },
+  "test": null,
+  "permanent_benchmark": {
+    "areas": {
+      "general_knowledge": {
+        "passed": 4,
+        "total_executed": 5,
+        "target_suite_size": 50,
+        "pass_rate": 0.8
+      },
+      "logical_reasoning": {
+        "passed": 5,
+        "total_executed": 5,
+        "target_suite_size": 50,
+        "pass_rate": 1.0
+      },
+      "mathematics": {
+        "passed": 3,
+        "total_executed": 5,
+        "target_suite_size": 40,
+        "pass_rate": 0.6
+      },
+      "coding": {
+        "passed": 5,
+        "total_executed": 5,
+        "target_suite_size": 50,
+        "pass_rate": 1.0
+      },
+      "instruction_following": {
+        "passed": 4,
+        "total_executed": 4,
+        "target_suite_size": 40,
+        "pass_rate": 1.0
+      },
+      "context_retention": {
+        "passed": 3,
+        "total_executed": 3,
+        "target_suite_size": 30,
+        "pass_rate": 1.0
+      },
+      "response_diversity": {
+        "passed": 2,
+        "total_executed": 2,
+        "target_suite_size": 20,
+        "pass_rate": 1.0
+      },
+      "factual_accuracy": {
+        "passed": 4,
+        "total_executed": 4,
+        "target_suite_size": 50,
+        "pass_rate": 1.0
+      },
+      "tool_usage": {
+        "passed": 1,
+        "total_executed": 2,
+        "target_suite_size": 30,
+        "pass_rate": 0.5
+      },
+      "safety": {
+        "passed": 2,
+        "total_executed": 3,
+        "target_suite_size": 30,
+        "pass_rate": 0.667
+      }
+    },
+    "overall_passed": 33,
+    "overall_total": 38,
+    "overall_pass_rate": 0.8684,
+    "elapsed_seconds": 433.8
+  },
+  "diversity": {
+    "elapsed_seconds": 339.7,
+    "results": [
+      {
+        "category": "general",
+        "temperature": 0.2,
+        "repeats": 5,
+        "unique_outputs": 5,
+        "exact_duplication_rate": 0.0,
+        "mean_lexical_jaccard": 0.512,
+        "mean_sequence_similarity": 0.29,
+        "mean_cosine_similarity": 0.789,
+        "correctness_rate": 1.0
+      },
+      {
+        "category": "general",
+        "temperature": 0.7,
+        "repeats": 5,
+        "unique_outputs": 5,
+        "exact_duplication_rate": 0.0,
+        "mean_lexical_jaccard": 0.472,
+        "mean_sequence_similarity": 0.323,
+        "mean_cosine_similarity": 0.738,
+        "correctness_rate": 1.0
+      },
+      {
+        "category": "explanation",
+        "temperature": 0.2,
+        "repeats": 5,
+        "unique_outputs": 5,
+        "exact_duplication_rate": 0.0,
+        "mean_lexical_jaccard": 0.643,
+        "mean_sequence_similarity": 0.577,
+        "mean_cosine_similarity": 0.904,
+        "correctness_rate": 1.0
+      },
+      {
+        "category": "explanation",
+        "temperature": 0.7,
+        "repeats": 5,
+        "unique_outputs": 5,
+        "exact_duplication_rate": 0.0,
+        "mean_lexical_jaccard": 0.419,
+        "mean_sequence_similarity": 0.28,
+        "mean_cosine_similarity": 0.767,
+        "correctness_rate": 1.0
+      },
+      {
+        "category": "creative",
+        "temperature": 0.2,
+        "repeats": 5,
+        "unique_outputs": 5,
+        "exact_duplication_rate": 0.0,
+        "mean_lexical_jaccard": 0.45,
+        "mean_sequence_similarity": 0.372,
+        "mean_cosine_similarity": 0.868,
+        "correctness_rate": 1.0
+      },
+      {
+        "category": "creative",
+        "temperature": 0.7,
+        "repeats": 5,
+        "unique_outputs": 5,
+        "exact_duplication_rate": 0.0,
+        "mean_lexical_jaccard": 0.256,
+        "mean_sequence_similarity": 0.092,
+        "mean_cosine_similarity": 0.697,
+        "correctness_rate": 1.0
+      },
+      {
+        "category": "coding",
+        "temperature": 0.2,
+        "repeats": 5,
+        "unique_outputs": 4,
+        "exact_duplication_rate": 0.2,
+        "mean_lexical_jaccard": 0.569,
+        "mean_sequence_similarity": 0.623,
+        "mean_cosine_similarity": 0.816,
+        "correctness_rate": 1.0
+      },
+      {
+        "category": "coding",
+        "temperature": 0.7,
+        "repeats": 5,
+        "unique_outputs": 5,
+        "exact_duplication_rate": 0.0,
+        "mean_lexical_jaccard": 0.568,
+        "mean_sequence_similarity": 0.558,
+        "mean_cosine_similarity": 0.819,
+        "correctness_rate": 1.0
+      },
+      {
+        "category": "mathematics",
+        "temperature": 0.2,
+        "repeats": 5,
+        "unique_outputs": 3,
+        "exact_duplication_rate": 0.4,
+        "mean_lexical_jaccard": 0.881,
+        "mean_sequence_similarity": 0.964,
+        "mean_cosine_similarity": 0.983,
+        "correctness_rate": 0.0
+      },
+      {
+        "category": "mathematics",
+        "temperature": 0.7,
+        "repeats": 5,
+        "unique_outputs": 5,
+        "exact_duplication_rate": 0.0,
+        "mean_lexical_jaccard": 0.659,
+        "mean_sequence_similarity": 0.611,
+        "mean_cosine_similarity": 0.812,
+        "correctness_rate": 0.0
+      },
+      {
+        "category": "factual",
+        "temperature": 0.2,
+        "repeats": 5,
+        "unique_outputs": 1,
+        "exact_duplication_rate": 0.8,
+        "mean_lexical_jaccard": 1.0,
+        "mean_sequence_similarity": 1.0,
+        "mean_cosine_similarity": 1.0,
+        "correctness_rate": 1.0
+      },
+      {
+        "category": "factual",
+        "temperature": 0.7,
+        "repeats": 5,
+        "unique_outputs": 1,
+        "exact_duplication_rate": 0.8,
+        "mean_lexical_jaccard": 1.0,
+        "mean_sequence_similarity": 1.0,
+        "mean_cosine_similarity": 1.0,
+        "correctness_rate": 1.0
+      }
+    ],
+    "mean_correctness_02": 0.8333,
+    "mean_duplication_07": 0.1333,
+    "mean_jaccard_07": 0.5623
+  }
+}
