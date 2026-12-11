@@ -44,7 +44,7 @@ export default function ResearchWorkspaceView({
             <div className="mt-0.5 w-7 h-7 rounded-full border border-[var(--border-subtle)] bg-[var(--surface)] text-[10px] font-mono text-[var(--text-muted)] flex items-center justify-center shrink-0">Y</div>
           </div>
           {turn.answer && <div className="flex items-start pl-1 pb-2 border-b border-[#303030]/70">
-            <div className="min-w-0 flex-1 text-sm text-[var(--text-body)] leading-relaxed"><ChatMarkdown content={turn.answer} /></div>
+            <div className="min-w-0 flex-1 text-[var(--text-body)] atlas-assistant-prose"><ChatMarkdown content={turn.answer} /></div>
           </div>}
         </React.Fragment>
       ))}

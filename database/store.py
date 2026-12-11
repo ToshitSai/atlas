@@ -723,9 +723,12 @@ class ResearchStore:
                 messages = session.get("messages", [])
                 if not messages:
                     continue
+                stored_title = str(session.get("title") or "").strip()
+                if stored_title.lower() in {"", "untitled research chat", "new research"}:
+                    stored_title = self._conversation_title_from_messages(messages)
                 summaries.append({
                     "id": sid[len(prefix):],
-                    "title": self._conversation_title_from_messages(messages),
+                    "title": stored_title,
                     "status": session.get("status"),
                     "createdAt": messages[0].get("timestamp"),
                     "updatedAt": messages[-1].get("timestamp"),
@@ -910,6 +913,105 @@ class ResearchStore:
                 self.save()
                 deleted = True
         return deleted
+
+    def rename_conversation(self, conversation_id: str, owner_id: str, title: str) -> Optional[Dict[str, Any]]:
+        """Rename a conversation strictly owned by `owner_id`."""
+        clean_title = " ".join(str(title or "").split()).strip()[:120]
+        if not conversation_id or not owner_id or not clean_title:
+            return None
+        full_sid = f"{owner_id}:{conversation_id}"
+        renamed = False
+        if self.repo is not None and self._db_healthy:
+            try:
+                if self.repo.conversation_owned_by(full_sid, owner_id) or self.repo.conversation_owned_by(conversation_id, owner_id):
+                    self.repo._execute(
+                        "UPDATE conversations SET title = %s, updated_at = now() WHERE id IN (%s, %s)",
+                        (clean_title, full_sid, conversation_id),
+                    )
+                    renamed = True
+            except Exception as e:
+                print(f"[STORE DB WARNING] rename_conversation error_type={type(e).__name__}")
+                self._db_healthy = False
+        with self.lock:
+            sessions = self.data.get("sessions", {})
+            if full_sid in sessions:
+                sessions[full_sid]["title"] = clean_title
+                self.save()
+                renamed = True
+        if not renamed:
+            return None
+        return {"id": conversation_id, "conversationId": conversation_id, "title": clean_title}
+
+    def save_upload_chunk(self, upload_id: str, owner_id: str, chunk_index: int, data_bytes: bytes) -> None:
+        """Persist a single binary upload chunk (base64) for serverless-safe reassembly."""
+        import base64
+        safe_uid = "".join(ch for ch in str(upload_id or "") if ch.isalnum() or ch in ("-", "_"))[:64]
+        if not safe_uid or not owner_id:
+            raise ValueError("Invalid upload_id or owner.")
+        b64 = base64.b64encode(data_bytes).decode("ascii")
+        key = f"{owner_id}:{safe_uid}:{int(chunk_index)}"
+        if self.repo is not None and self._db_healthy:
+            self._kv_repo_execute(
+                "INSERT INTO kv_store (namespace, key, value, updated_at) VALUES (%s, %s, %s::jsonb, now()) "
+                "ON CONFLICT (namespace, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+                ("upload_chunks", key, json.dumps({"b64": b64})),
+            )
+            return
+        with self.lock:
+            bucket = self.data.setdefault("_upload_chunks", {})
+            bucket[key] = b64
+
+    def assemble_upload_chunks(self, upload_id: str, owner_id: str, total_chunks: int, max_bytes: int = 10 * 1024 * 1024) -> bytes:
+        """Reassemble and clean up uploaded chunks for `owner_id`, enforcing `max_bytes`."""
+        import base64
+        safe_uid = "".join(ch for ch in str(upload_id or "") if ch.isalnum() or ch in ("-", "_"))[:64]
+        if not safe_uid or not owner_id or total_chunks <= 0 or total_chunks > 32:
+            raise ValueError("Invalid chunked upload parameters.")
+        parts: List[bytes] = []
+        total_len = 0
+        if self.repo is not None and self._db_healthy:
+            try:
+                for idx in range(total_chunks):
+                    key = f"{owner_id}:{safe_uid}:{idx}"
+                    row = self._kv_repo_query_one(
+                        "SELECT value FROM kv_store WHERE namespace = %s AND key = %s",
+                        ("upload_chunks", key),
+                    )
+                    if not row or not isinstance(row.get("value"), dict) or not row["value"].get("b64"):
+                        raise ValueError(f"Missing upload chunk {idx + 1} of {total_chunks}.")
+                    chunk_bytes = base64.b64decode(row["value"]["b64"])
+                    total_len += len(chunk_bytes)
+                    if total_len > max_bytes:
+                        raise ValueError(f"File exceeds the {max_bytes // (1024 * 1024)} MB upload limit.")
+                    parts.append(chunk_bytes)
+            finally:
+                for idx in range(total_chunks):
+                    try:
+                        self._kv_repo_execute(
+                            "DELETE FROM kv_store WHERE namespace = %s AND key = %s",
+                            ("upload_chunks", f"{owner_id}:{safe_uid}:{idx}"),
+                        )
+                    except Exception:
+                        pass
+            return b"".join(parts)
+
+        with self.lock:
+            bucket = self.data.setdefault("_upload_chunks", {})
+            try:
+                for idx in range(total_chunks):
+                    key = f"{owner_id}:{safe_uid}:{idx}"
+                    b64 = bucket.get(key)
+                    if not b64:
+                        raise ValueError(f"Missing upload chunk {idx + 1} of {total_chunks}.")
+                    chunk_bytes = base64.b64decode(b64)
+                    total_len += len(chunk_bytes)
+                    if total_len > max_bytes:
+                        raise ValueError(f"File exceeds the {max_bytes // (1024 * 1024)} MB upload limit.")
+                    parts.append(chunk_bytes)
+            finally:
+                for idx in range(total_chunks):
+                    bucket.pop(f"{owner_id}:{safe_uid}:{idx}", None)
+        return b"".join(parts)
 
     @staticmethod
     def _hash_password(password: str, salt_hex: Optional[str] = None) -> str:

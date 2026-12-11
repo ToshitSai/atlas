@@ -4,18 +4,18 @@ import { motion } from "framer-motion";
 var TOKENS = {
   sans: '"Inter","Segoe UI",-apple-system,system-ui,sans-serif',
   mono: '"SF Mono",ui-monospace,Menlo,monospace',
-  bg: "#F4F4F2",
-  card: "#FFFFFF",
-  ink: "#0D0C0A",
-  ink2: "#44403B",
-  ink3: "#A8A29E",
-  line: "#E9E7E1",
-  yellow: "#FFD800",
-  amber: "#B8890A",
-  amberBright: "#FFB000",
-  hover: "rgba(0,0,0,0.035)",
-  chip: "#FCF7DF",
-  backdrop: "#E9E7E1",
+  bg: "var(--bg-left-nav, #F4F4F2)",
+  card: "var(--surface, #FFFFFF)",
+  ink: "var(--text-main, #0D0C0A)",
+  ink2: "var(--text-body, #44403B)",
+  ink3: "var(--text-muted, #A8A29E)",
+  line: "var(--border-subtle, #E9E7E1)",
+  yellow: "var(--accent-yellow, #FFD800)",
+  amber: "var(--accent-amber, #B8890A)",
+  amberBright: "var(--accent-yellow, #FFB000)",
+  hover: "var(--surface-hover, rgba(0,0,0,0.035))",
+  chip: "var(--surface-alt, #FCF7DF)",
+  backdrop: "var(--border-subtle, #E9E7E1)",
 };
 
 var LOGO_TILES = [
@@ -228,6 +228,8 @@ export default function Sidebar(props) {
   var historyItems = Array.isArray(safeProps.historyItems) ? safeProps.historyItems : [];
   var activeConversationId = safeProps.activeConversationId;
   var onSelectHistoryItem = safeProps.onSelectHistoryItem;
+  var onDeleteHistoryItem = safeProps.onDeleteHistoryItem;
+  var onRenameHistoryItem = safeProps.onRenameHistoryItem;
   var currentUser = safeProps.currentUser || null;
   var onOpenAuth = safeProps.onOpenAuth;
   var onSignOut = safeProps.onSignOut;
@@ -261,6 +263,14 @@ export default function Sidebar(props) {
   var renameError = renameErrorState[0];
   var setRenameError = renameErrorState[1];
 
+  var editingChatIdState = useState(null);
+  var editingChatId = editingChatIdState[0];
+  var setEditingChatId = editingChatIdState[1];
+
+  var chatTitleDraftState = useState("");
+  var chatTitleDraft = chatTitleDraftState[0];
+  var setChatTitleDraft = chatTitleDraftState[1];
+
   var activeSection = propActiveNav || localNav;
   var isDark = propTheme ? propTheme === "dark" : localDark;
   var visibleHistory = currentUser ? historyItems.slice(0, 6) : [];
@@ -275,160 +285,7 @@ export default function Sidebar(props) {
   ];
 
   if (!isOpen && !isMobileOpen) {
-    return (
-      <div className="hidden md:flex h-screen shrink-0">
-        <aside
-          aria-label="Collapsed sidebar"
-          style={{
-            width: 56,
-            height: "100%",
-            backgroundColor: TOKENS.bg,
-            borderRight: "1px solid " + TOKENS.line,
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            justifyContent: "space-between",
-            padding: "16px 0 14px",
-            fontFamily: TOKENS.sans,
-            boxSizing: "border-box",
-          }}
-        >
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
-            <button
-              type="button"
-              aria-label="Open sidebar"
-              title="Open sidebar"
-              onClick={function () {
-                if (typeof onToggleSidebar === "function") onToggleSidebar();
-              }}
-              onMouseEnter={applyIconBtnHover}
-              onMouseLeave={clearIconBtnHover}
-              style={{
-                width: 36,
-                height: 36,
-                border: "none",
-                borderRadius: 10,
-                background: "transparent",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                cursor: "pointer",
-              }}
-            >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" stroke={TOKENS.ink2} strokeWidth="1.4" />
-                <path d="M5.75 2.5v11" stroke={TOKENS.ink2} strokeWidth="1.4" />
-              </svg>
-            </button>
-
-            <button
-              type="button"
-              aria-label="New chat"
-              title="New chat"
-              onClick={handleNewChatClick}
-              onMouseEnter={applyIconBtnHover}
-              onMouseLeave={clearIconBtnHover}
-              style={{
-                width: 36,
-                height: 36,
-                border: "1px solid " + TOKENS.line,
-                borderRadius: 10,
-                backgroundColor: TOKENS.card,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                cursor: "pointer",
-              }}
-            >
-              <IconPlus size={14} color={TOKENS.ink} />
-            </button>
-
-            {navItems.map(function (nav) {
-              var Icon = nav.icon;
-              var active = activeSection === nav.id;
-              return (
-                <button
-                  key={nav.id}
-                  type="button"
-                  aria-label={nav.label}
-                  title={nav.label}
-                  onClick={function () {
-                    handleNavClick(nav.id);
-                  }}
-                  style={{
-                    width: 36,
-                    height: 36,
-                    border: "none",
-                    borderRadius: 10,
-                    backgroundColor: active ? TOKENS.ink : "transparent",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    cursor: "pointer",
-                  }}
-                >
-                  <Icon size={15} color={active ? TOKENS.yellow : TOKENS.ink2} />
-                </button>
-              );
-            })}
-          </div>
-
-          <div>
-            {currentUser ? (
-              <button
-                type="button"
-                aria-label={userDisplayName}
-                title={userDisplayName}
-                onClick={function () {
-                  if (typeof onToggleSidebar === "function") onToggleSidebar();
-                }}
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: "50%",
-                  border: "none",
-                  backgroundColor: TOKENS.yellow,
-                  color: TOKENS.ink,
-                  fontSize: 12,
-                  fontWeight: 700,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  cursor: "pointer",
-                }}
-              >
-                {userInitial}
-              </button>
-            ) : (
-              <button
-                type="button"
-                aria-label="Sign in"
-                title="Sign in"
-                onClick={function () {
-                  if (typeof onOpenAuth === "function") onOpenAuth("signin");
-                }}
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: "50%",
-                  border: "1px solid " + TOKENS.line,
-                  backgroundColor: TOKENS.card,
-                  color: TOKENS.ink,
-                  fontSize: 11,
-                  fontWeight: 600,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  cursor: "pointer",
-                }}
-              >
-                In
-              </button>
-            )}
-          </div>
-        </aside>
-      </div>
-    );
+    return null;
   }
 
   function handleNavClick(id) {
@@ -686,60 +543,186 @@ export default function Sidebar(props) {
                 typeof item.title === "string"
                   ? item.title
                   : (item.title && item.title.main) || item.question || "Conversation";
-              return (
-                <motion.button
-                  key={cid || idx}
-                  type="button"
-                  whileHover={{ x: 3 }}
-                  transition={{ type: "spring", stiffness: 400, damping: 22 }}
-                  onClick={function () {
-                    if (typeof onSelectHistoryItem === "function") {
-                      onSelectHistoryItem(item);
-                    }
-                    if (typeof onMobileClose === "function") {
-                      onMobileClose();
-                    }
-                  }}
-                  style={{
-                    width: "100%",
-                    border: "none",
-                    background: "transparent",
-                    padding: "6px 2px",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    cursor: "pointer",
-                    textAlign: "left",
-                    fontFamily: TOKENS.sans,
-                  }}
-                >
-                  <span
+              var isEditingThis = Boolean(cid && editingChatId === cid);
+              if (isEditingThis) {
+                return (
+                  <div
+                    key={cid || idx}
                     style={{
-                      fontSize: 12,
-                      color: isRowActive ? TOKENS.ink2 : TOKENS.ink3,
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      flex: 1,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 4,
+                      padding: "4px 2px",
                     }}
                   >
-                    {title}
-                  </span>
-                  {isRowActive && (
-                    <motion.span
-                      animate={{ opacity: [1, 0.25, 1] }}
-                      transition={{ duration: 1.6, repeat: Infinity, ease: "easeInOut" }}
+                    <input
+                      type="text"
+                      value={chatTitleDraft}
+                      autoFocus
+                      aria-label="Edit chat name"
+                      onChange={function (e) { setChatTitleDraft(e.target.value); }}
+                      onKeyDown={function (e) {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          var nextTitle = String(chatTitleDraft || "").trim();
+                          if (nextTitle && typeof onRenameHistoryItem === "function") {
+                            onRenameHistoryItem(cid, nextTitle);
+                          }
+                          setEditingChatId(null);
+                        } else if (e.key === "Escape") {
+                          setEditingChatId(null);
+                        }
+                      }}
                       style={{
-                        width: 6,
-                        height: 6,
-                        borderRadius: "50%",
-                        backgroundColor: TOKENS.amber,
-                        flexShrink: 0,
+                        flex: 1,
+                        minWidth: 0,
+                        fontSize: 12,
+                        padding: "3px 6px",
+                        borderRadius: 6,
+                        border: "1px solid " + TOKENS.amber,
+                        backgroundColor: TOKENS.card,
+                        color: TOKENS.ink,
+                        outline: "none",
                       }}
                     />
+                    <button
+                      type="button"
+                      aria-label="Save chat name"
+                      onClick={function () {
+                        var nextTitle = String(chatTitleDraft || "").trim();
+                        if (nextTitle && typeof onRenameHistoryItem === "function") {
+                          onRenameHistoryItem(cid, nextTitle);
+                        }
+                        setEditingChatId(null);
+                      }}
+                      style={{
+                        border: "none",
+                        background: TOKENS.ink,
+                        color: TOKENS.card,
+                        borderRadius: 5,
+                        fontSize: 10.5,
+                        padding: "3px 6px",
+                        cursor: "pointer",
+                      }}
+                    >
+                      Save
+                    </button>
+                  </div>
+                );
+              }
+              return (
+                <div
+                  key={cid || idx}
+                  className="group"
+                  style={{
+                    width: "100%",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 4,
+                  }}
+                >
+                  <motion.button
+                    type="button"
+                    whileHover={{ x: 2 }}
+                    transition={{ type: "spring", stiffness: 400, damping: 22 }}
+                    onClick={function () {
+                      if (typeof onSelectHistoryItem === "function") {
+                        onSelectHistoryItem(item);
+                      }
+                      if (typeof onMobileClose === "function") {
+                        onMobileClose();
+                      }
+                    }}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      border: "none",
+                      background: "transparent",
+                      padding: "6px 2px",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 6,
+                      cursor: "pointer",
+                      textAlign: "left",
+                      fontFamily: TOKENS.sans,
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: 12,
+                        color: isRowActive ? TOKENS.ink2 : TOKENS.ink3,
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        flex: 1,
+                      }}
+                    >
+                      {title}
+                    </span>
+                    {isRowActive && (
+                      <motion.span
+                        animate={{ opacity: [1, 0.25, 1] }}
+                        transition={{ duration: 1.6, repeat: Infinity, ease: "easeInOut" }}
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: "50%",
+                          backgroundColor: TOKENS.amber,
+                          flexShrink: 0,
+                        }}
+                      />
+                    )}
+                  </motion.button>
+                  {cid && typeof onRenameHistoryItem === "function" && (
+                    <button
+                      type="button"
+                      aria-label={"Rename " + title}
+                      title="Rename chat"
+                      onClick={function (e) {
+                        e.stopPropagation();
+                        setEditingChatId(cid);
+                        setChatTitleDraft(title);
+                      }}
+                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                      style={{
+                        border: "none",
+                        background: "transparent",
+                        padding: 3,
+                        color: TOKENS.ink3,
+                        cursor: "pointer",
+                        flexShrink: 0,
+                      }}
+                    >
+                      <IconPen size={11} color="currentColor" />
+                    </button>
                   )}
-                </motion.button>
+                  {cid && typeof onDeleteHistoryItem === "function" && (
+                    <button
+                      type="button"
+                      aria-label={"Delete " + title}
+                      title="Delete chat"
+                      onClick={function (e) {
+                        e.stopPropagation();
+                        onDeleteHistoryItem(cid);
+                      }}
+                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity hover:text-red-500"
+                      style={{
+                        border: "none",
+                        background: "transparent",
+                        padding: 3,
+                        color: TOKENS.ink3,
+                        cursor: "pointer",
+                        flexShrink: 0,
+                      }}
+                    >
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                        <polyline points="3 6 5 6 21 6" />
+                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                      </svg>
+                    </button>
+                  )}
+                </div>
               );
             })}
           </div>

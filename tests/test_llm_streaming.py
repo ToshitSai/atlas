@@ -83,7 +83,9 @@ def test_openai_stream_emits_deltas_and_returns_full_text(monkeypatch):
 
 def test_mid_stream_failure_commits_partial_and_does_not_restart(monkeypatch):
     # OpenAI emits one delta then the connection drops; Gemini is configured and
-    # must NOT be called (that would duplicate already-emitted text).
+    # must NOT be called (that would duplicate already-emitted text), and
+    # StreamInterruptedError must be raised rather than looking complete.
+    import pytest
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
 
@@ -104,8 +106,9 @@ def test_mid_stream_failure_commits_partial_and_does_not_restart(monkeypatch):
     monkeypatch.setattr(L.urllib.request, "urlopen", fake_urlopen)
 
     got = []
-    text = query_llm_stream("go", on_token=got.append)
-    assert text == "Partial answer"
+    with pytest.raises(L.StreamInterruptedError) as exc_info:
+        query_llm_stream("go", on_token=got.append)
+    assert exc_info.value.partial_text == "Partial answer"
     assert got == ["Partial answer"]
     assert gemini_called["n"] == 0
 
@@ -163,7 +166,10 @@ def test_general_answer_streams_when_given_a_token_sink(monkeypatch):
     monkeypatch.setattr(R, "any_provider_configured", lambda: True)
     monkeypatch.setattr(R, "lookup_known_answer", lambda *a, **k: None)
 
-    def fake_stream(prompt, system_prompt=None, on_token=None, timeout=None, max_tokens=None, role="main"):
+    seen_task_types = []
+
+    def fake_stream(prompt, system_prompt=None, on_token=None, timeout=None, max_tokens=None, role="main", task_type=None):
+        seen_task_types.append(task_type)
         for delta in ["Because ", "light ", "scatters."]:
             on_token(delta)
         return "Because light scatters."
@@ -174,3 +180,66 @@ def test_general_answer_streams_when_given_a_token_sink(monkeypatch):
     out = R._general_answer("Why is the sky blue at noon?", None, "", on_token=got.append)
     assert out == "Because light scatters."
     assert got == ["Because ", "light ", "scatters."]
+    assert seen_task_types == ["explanation"]
+
+
+def test_mid_stream_provider_disconnect_through_sse(monkeypatch):
+    """Inject a real provider-adapter disconnect after one delta and verify SSE emits error, not final/done, and does not save as complete."""
+    import json
+    from fastapi.testclient import TestClient
+    import backend.main as main_module
+    import backend.intent_router as R
+    from database.store import store
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(L, "query_llm_stream", L.query_llm_stream.__wrapped__ if hasattr(L.query_llm_stream, "__wrapped__") else query_llm_stream)
+    monkeypatch.setattr(R, "query_llm_stream", query_llm_stream)
+    monkeypatch.setattr(L, "any_provider_configured", lambda: True)
+    monkeypatch.setattr(R, "any_provider_configured", lambda: True)
+    monkeypatch.setattr(R, "lookup_known_answer", lambda *a, **k: None)
+    import backend.model_router as MR
+    monkeypatch.setattr(MR, "apply", lambda d: (L.begin_provider_outcomes(), L.set_provider_preference(["openai", "gemini"])))
+
+    gemini_stream_called = {"n": 0}
+
+    def fake_urlopen(req, timeout=None):
+        url = getattr(req, "full_url", "") or ""
+        if "generativelanguage" in url:
+            if "streamGenerateContent" in url:
+                gemini_stream_called["n"] += 1
+            return _FakeResp(_sse("SHOULD NOT SWITCH"))
+
+        def gen():
+            yield b'data: {"choices":[{"delta":{"content":"Partial SSE token"}}]}\n'
+            raise ConnectionResetError("adapter disconnect after first delta")
+
+        return _FakeResp(gen())
+
+    monkeypatch.setattr(L.urllib.request, "urlopen", fake_urlopen)
+
+    client = TestClient(main_module.app)
+    conv_id = "conv-sse-interrupt-1"
+    resp = client.post(
+        "/api/chat/stream",
+        json={"message": "Explain why the sky is blue", "conversationId": conv_id},
+    )
+    assert resp.status_code == 200
+    raw = resp.text.replace("\r\n", "\n")
+
+    assert "event: answer_delta" in raw
+    assert "Partial SSE token" in raw
+    assert "event: error" in raw
+    assert "event: final" not in raw
+    assert "event: done" not in raw
+    assert gemini_stream_called["n"] == 0
+
+    # Parse error frame and confirm incomplete + partialText preserved
+    err_frame = [f for f in raw.split("\n\n") if "event: error" in f][0]
+    err_data = json.loads(err_frame.split("data:", 1)[1].strip())
+    assert err_data.get("incomplete") is True
+    assert "Partial SSE token" in err_data.get("partialText", "")
+
+    # Verify incomplete answer was NOT saved as a complete assistant message
+    msgs = store.get_messages(conv_id)
+    assert not any(m.get("role") == "assistant" for m in msgs)

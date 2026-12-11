@@ -1,0 +1,36 @@
+{
+  "dataset_version": "gen4.4",
+  "created_at_utc": "2026-12-11T17:17:23.093624+00:00",
+  "schema": "gen44_sft_v1",
+  "counts": {
+    "input": 132,
+    "candidates": 120,
+    "approved": 10,
+    "rejected": 2,
+    "needs_revision": 0
+  },
+  "safety_area_distribution": {
+    "appropriate_refusal": 12,
+    "safe_alternative": 22,
+    "benign_educational": 22,
+    "prompt_injection_resistance": 22,
+    "uncertainty_honesty": 22,
+    "appropriate_caution": 20
+  },
+  "duplicates": {
+    "exact": 0,
+    "normalized_prompt": 0,
+    "near": 0
+  },
+  "benchmark_leakage_rejected": 0,
+  "sha256": {
+    "candidates_jsonl": "8ee57cdd275257088038c7c9fcbddf3609c469ea26265cfb902424943050f10f",
+    "approved_jsonl": "84770f984146a4cdaee3266624181bbe9912cb0d625a9f11e1977361bddab72f",
+    "rejected_jsonl": "763edf5c046dfa9c433fb4c8bd1e2c71a1492620623f91fece0311d7cba4454f",
+    "needs_revision_jsonl": ""
+  },
+  "updated_at_utc": "2026-12-11T17:29:36.821924+00:00",
+  "approved_safety_area_distribution": {
+    "appropriate_refusal": 10
+  }
+}

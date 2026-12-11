@@ -39,7 +39,9 @@ recall?", "what is XGBoost?") directly, without launching a research run.
 | Frontend | React 19, Vite 6, Tailwind CSS 4, Recharts, lucide-react |
 | Backend  | FastAPI, Uvicorn (Python 3.10+)                          |
 | ML       | pandas, numpy, scikit-learn, XGBoost, pyarrow            |
-| Storage  | **PostgreSQL 16 + pgvector** (source of truth) with local-JSON fallback |
+| Storage  | **PostgreSQL 16 + pgvector** (source of truth) + private Vercel Blob / S3 |
+| Auth     | Email/password, Google OAuth, HMAC-signed `atlas_sid` cookie (`SESSION_SIGNING_SECRET`) |
+| Model    | `Qwen/Qwen3-1.7B` (`qwen3-1.7b-gen4` via `models/atlas-qwen/manifest.json`) + cloud providers |
 | External | Hugging Face Hub API, OpenAlex, Semantic Scholar (keyless) |
 | Tests    | pytest                                                   |
 

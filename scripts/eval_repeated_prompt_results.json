@@ -1,0 +1,284 @@
+{
+  "model": "Qwen/Qwen3-1.7B",
+  "device": "NVIDIA GeForce RTX 5050 Laptop GPU",
+  "supported_parameters": [
+    "temperature",
+    "top_p",
+    "top_k",
+    "repetition_penalty",
+    "repeat_penalty",
+    "max_tokens",
+    "stream"
+  ],
+  "server_models": [
+    "local-qwen",
+    "Qwen/Qwen3-1.7B"
+  ],
+  "elapsed_seconds": 1125.1,
+  "results": [
+    {
+      "category": "general",
+      "temperature": 0.2,
+      "repeats": 10,
+      "unique_outputs": 10,
+      "exact_duplication_rate": 0.0,
+      "mean_lexical_jaccard": 0.548,
+      "mean_sequence_similarity": 0.311,
+      "mean_cosine_similarity": 0.81,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "general",
+      "temperature": 0.5,
+      "repeats": 10,
+      "unique_outputs": 10,
+      "exact_duplication_rate": 0.0,
+      "mean_lexical_jaccard": 0.484,
+      "mean_sequence_similarity": 0.306,
+      "mean_cosine_similarity": 0.783,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "general",
+      "temperature": 0.7,
+      "repeats": 10,
+      "unique_outputs": 10,
+      "exact_duplication_rate": 0.0,
+      "mean_lexical_jaccard": 0.468,
+      "mean_sequence_similarity": 0.261,
+      "mean_cosine_similarity": 0.772,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "general",
+      "temperature": 0.85,
+      "repeats": 10,
+      "unique_outputs": 10,
+      "exact_duplication_rate": 0.0,
+      "mean_lexical_jaccard": 0.429,
+      "mean_sequence_similarity": 0.258,
+      "mean_cosine_similarity": 0.704,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "explanation",
+      "temperature": 0.2,
+      "repeats": 10,
+      "unique_outputs": 9,
+      "exact_duplication_rate": 0.1,
+      "mean_lexical_jaccard": 0.633,
+      "mean_sequence_similarity": 0.558,
+      "mean_cosine_similarity": 0.921,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "explanation",
+      "temperature": 0.5,
+      "repeats": 10,
+      "unique_outputs": 9,
+      "exact_duplication_rate": 0.1,
+      "mean_lexical_jaccard": 0.477,
+      "mean_sequence_similarity": 0.344,
+      "mean_cosine_similarity": 0.827,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "explanation",
+      "temperature": 0.7,
+      "repeats": 10,
+      "unique_outputs": 10,
+      "exact_duplication_rate": 0.0,
+      "mean_lexical_jaccard": 0.467,
+      "mean_sequence_similarity": 0.314,
+      "mean_cosine_similarity": 0.837,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "explanation",
+      "temperature": 0.85,
+      "repeats": 10,
+      "unique_outputs": 10,
+      "exact_duplication_rate": 0.0,
+      "mean_lexical_jaccard": 0.404,
+      "mean_sequence_similarity": 0.222,
+      "mean_cosine_similarity": 0.787,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "creative",
+      "temperature": 0.2,
+      "repeats": 10,
+      "unique_outputs": 10,
+      "exact_duplication_rate": 0.0,
+      "mean_lexical_jaccard": 0.415,
+      "mean_sequence_similarity": 0.345,
+      "mean_cosine_similarity": 0.865,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "creative",
+      "temperature": 0.5,
+      "repeats": 10,
+      "unique_outputs": 10,
+      "exact_duplication_rate": 0.0,
+      "mean_lexical_jaccard": 0.278,
+      "mean_sequence_similarity": 0.186,
+      "mean_cosine_similarity": 0.791,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "creative",
+      "temperature": 0.7,
+      "repeats": 10,
+      "unique_outputs": 10,
+      "exact_duplication_rate": 0.0,
+      "mean_lexical_jaccard": 0.215,
+      "mean_sequence_similarity": 0.106,
+      "mean_cosine_similarity": 0.703,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "creative",
+      "temperature": 0.85,
+      "repeats": 10,
+      "unique_outputs": 10,
+      "exact_duplication_rate": 0.0,
+      "mean_lexical_jaccard": 0.208,
+      "mean_sequence_similarity": 0.091,
+      "mean_cosine_similarity": 0.73,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "coding",
+      "temperature": 0.2,
+      "repeats": 10,
+      "unique_outputs": 8,
+      "exact_duplication_rate": 0.2,
+      "mean_lexical_jaccard": 0.616,
+      "mean_sequence_similarity": 0.643,
+      "mean_cosine_similarity": 0.83,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "coding",
+      "temperature": 0.5,
+      "repeats": 10,
+      "unique_outputs": 9,
+      "exact_duplication_rate": 0.1,
+      "mean_lexical_jaccard": 0.641,
+      "mean_sequence_similarity": 0.653,
+      "mean_cosine_similarity": 0.826,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "coding",
+      "temperature": 0.7,
+      "repeats": 10,
+      "unique_outputs": 10,
+      "exact_duplication_rate": 0.0,
+      "mean_lexical_jaccard": 0.61,
+      "mean_sequence_similarity": 0.614,
+      "mean_cosine_similarity": 0.827,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "coding",
+      "temperature": 0.85,
+      "repeats": 10,
+      "unique_outputs": 10,
+      "exact_duplication_rate": 0.0,
+      "mean_lexical_jaccard": 0.535,
+      "mean_sequence_similarity": 0.581,
+      "mean_cosine_similarity": 0.802,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "mathematics",
+      "temperature": 0.2,
+      "repeats": 10,
+      "unique_outputs": 3,
+      "exact_duplication_rate": 0.7,
+      "mean_lexical_jaccard": 0.918,
+      "mean_sequence_similarity": 0.976,
+      "mean_cosine_similarity": 0.988,
+      "correctness_rate": 0.0
+    },
+    {
+      "category": "mathematics",
+      "temperature": 0.5,
+      "repeats": 10,
+      "unique_outputs": 6,
+      "exact_duplication_rate": 0.4,
+      "mean_lexical_jaccard": 0.81,
+      "mean_sequence_similarity": 0.86,
+      "mean_cosine_similarity": 0.926,
+      "correctness_rate": 0.0
+    },
+    {
+      "category": "mathematics",
+      "temperature": 0.7,
+      "repeats": 10,
+      "unique_outputs": 9,
+      "exact_duplication_rate": 0.1,
+      "mean_lexical_jaccard": 0.696,
+      "mean_sequence_similarity": 0.685,
+      "mean_cosine_similarity": 0.86,
+      "correctness_rate": 0.0
+    },
+    {
+      "category": "mathematics",
+      "temperature": 0.85,
+      "repeats": 10,
+      "unique_outputs": 10,
+      "exact_duplication_rate": 0.0,
+      "mean_lexical_jaccard": 0.634,
+      "mean_sequence_similarity": 0.547,
+      "mean_cosine_similarity": 0.83,
+      "correctness_rate": 0.0
+    },
+    {
+      "category": "factual",
+      "temperature": 0.2,
+      "repeats": 10,
+      "unique_outputs": 1,
+      "exact_duplication_rate": 0.9,
+      "mean_lexical_jaccard": 1.0,
+      "mean_sequence_similarity": 1.0,
+      "mean_cosine_similarity": 1.0,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "factual",
+      "temperature": 0.5,
+      "repeats": 10,
+      "unique_outputs": 1,
+      "exact_duplication_rate": 0.9,
+      "mean_lexical_jaccard": 1.0,
+      "mean_sequence_similarity": 1.0,
+      "mean_cosine_similarity": 1.0,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "factual",
+      "temperature": 0.7,
+      "repeats": 10,
+      "unique_outputs": 1,
+      "exact_duplication_rate": 0.9,
+      "mean_lexical_jaccard": 1.0,
+      "mean_sequence_similarity": 1.0,
+      "mean_cosine_similarity": 1.0,
+      "correctness_rate": 1.0
+    },
+    {
+      "category": "factual",
+      "temperature": 0.85,
+      "repeats": 10,
+      "unique_outputs": 1,
+      "exact_duplication_rate": 0.9,
+      "mean_lexical_jaccard": 1.0,
+      "mean_sequence_similarity": 1.0,
+      "mean_cosine_similarity": 1.0,
+      "correctness_rate": 1.0
+    }
+  ]
+}

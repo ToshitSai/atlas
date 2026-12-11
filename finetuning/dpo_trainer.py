@@ -22,11 +22,14 @@ class DpoTrainingFailure(RuntimeError):
 class DpoConfig:
     base_model: str = "Qwen/Qwen3-1.7B"
     sft_adapter_dir: Optional[str] = None
-    preference_dataset_path: str = os.path.join(_REPO_ROOT, "data", "processed", "dpo_gen4_3.jsonl")
-    output_dir: str = os.path.join(_REPO_ROOT, "training_artifacts", "dpo_run")
+    preference_dataset_path: str = os.path.join(_REPO_ROOT, "data", "gen4_4", "dpo", "approved.jsonl")
+    val_preference_dataset_path: Optional[str] = None
+    output_dir: str = os.path.join(_REPO_ROOT, "training_artifacts", "atlas-qwen3-1.7b-gen4_4-dpo")
     beta: float = 0.1
     epochs: float = 1.0
     learning_rate: float = 5e-5
+    lr_scheduler_type: str = "cosine"
+    warmup_ratio: float = 0.05
     per_device_batch_size: int = 1
     gradient_accumulation_steps: int = 8
     max_length: int = 1536
@@ -35,6 +38,11 @@ class DpoConfig:
     lora_alpha: int = 32
     lora_dropout: float = 0.05
     load_in_4bit: bool = True
+    gradient_checkpointing: bool = True
+    eval_strategy: str = "no"
+    load_best_model_at_end: bool = False
+    require_human_reviewed: bool = True
+    resume_from_checkpoint: Optional[str] = None
     seed: int = 42
     max_steps: Optional[int] = None
 
@@ -66,7 +74,7 @@ def validate_preference_pairs(rows: List[Dict[str, Any]]) -> List[Dict[str, str]
     return cleaned
 
 
-def load_preference_jsonl(path: str) -> List[Dict[str, str]]:
+def load_preference_jsonl(path: str, require_human_reviewed: bool = False) -> List[Dict[str, str]]:
     if not os.path.isfile(path):
         raise DpoTrainingFailure(f"Preference dataset not found: {path}")
     rows: List[Dict[str, Any]] = []
@@ -74,6 +82,15 @@ def load_preference_jsonl(path: str) -> List[Dict[str, str]]:
         for line in f:
             if line.strip():
                 rows.append(json.loads(line))
+    if require_human_reviewed:
+        unreviewed = [
+            r.get("id") for r in rows
+            if not (r.get("review_status") == "approved" and (r.get("metadata") or {}).get("review_status") == "human_reviewed")
+        ]
+        if unreviewed:
+            raise DpoTrainingFailure(
+                f"Refusing DPO training on unreviewed pairs: {unreviewed[:10]}"
+            )
     return validate_preference_pairs(rows)
 
 
@@ -94,7 +111,12 @@ def train_dpo(cfg: DpoConfig) -> Dict[str, Any]:
     from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
     from peft import LoraConfig, PeftModel, prepare_model_for_kbit_training
 
-    pairs = load_preference_jsonl(cfg.preference_dataset_path)
+    pairs = load_preference_jsonl(cfg.preference_dataset_path, require_human_reviewed=cfg.require_human_reviewed)
+    eval_pairs = (
+        load_preference_jsonl(cfg.val_preference_dataset_path, require_human_reviewed=cfg.require_human_reviewed)
+        if cfg.val_preference_dataset_path
+        else None
+    )
     os.makedirs(cfg.output_dir, exist_ok=True)
     torch.manual_seed(cfg.seed)
 
@@ -138,10 +160,15 @@ def train_dpo(cfg: DpoConfig) -> Dict[str, Any]:
         "beta": cfg.beta,
         "num_train_epochs": cfg.epochs,
         "learning_rate": cfg.learning_rate,
+        "lr_scheduler_type": cfg.lr_scheduler_type,
+        "warmup_ratio": cfg.warmup_ratio,
         "per_device_train_batch_size": cfg.per_device_batch_size,
         "gradient_accumulation_steps": cfg.gradient_accumulation_steps,
         "max_length": cfg.max_length,
         "max_prompt_length": cfg.max_prompt_length,
+        "gradient_checkpointing": cfg.gradient_checkpointing,
+        "eval_strategy": cfg.eval_strategy if eval_pairs is not None else "no",
+        "load_best_model_at_end": bool(cfg.load_best_model_at_end and eval_pairs is not None),
         "logging_steps": 5,
         "save_strategy": "epoch",
         "seed": cfg.seed,
@@ -154,15 +181,17 @@ def train_dpo(cfg: DpoConfig) -> Dict[str, Any]:
     trl_args = TrlDPOConfig(**{k: v for k, v in trl_kwargs.items() if k in valid_params})
 
     ds = Dataset.from_list(pairs)
+    eval_ds = Dataset.from_list(eval_pairs) if eval_pairs is not None else None
     trainer = DPOTrainer(
         model=model,
         ref_model=None,
         args=trl_args,
         train_dataset=ds,
+        eval_dataset=eval_ds,
         processing_class=tok,
         peft_config=peft_cfg,
     )
-    train_out = trainer.train()
+    train_out = trainer.train(resume_from_checkpoint=cfg.resume_from_checkpoint)
     trainer.save_model(cfg.output_dir)
     tok.save_pretrained(cfg.output_dir)
 

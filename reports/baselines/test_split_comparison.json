@@ -1,0 +1,18 @@
+{
+  "base_test": {
+    "split": "C:\\Users\\Toshit\\Desktop\\Atlas\\data\\gen4_4\\sft\\test.jsonl",
+    "examples": 37,
+    "evaluated_examples": 37,
+    "supervised_tokens": 6541,
+    "loss": 2.0142,
+    "perplexity": 7.4947
+  },
+  "gen4_3_sft_test": {
+    "split": "C:\\Users\\Toshit\\Desktop\\Atlas\\data\\gen4_4\\sft\\test.jsonl",
+    "examples": 37,
+    "evaluated_examples": 37,
+    "supervised_tokens": 6541,
+    "loss": 1.026,
+    "perplexity": 2.7898
+  }
+}

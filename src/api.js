@@ -1,3 +1,5 @@
+import { CHUNK_UPLOAD_THRESHOLD_BYTES, UPLOAD_CHUNK_BYTES } from './utils/uploadLimits';
+
 // Backend origin. Same-origin '/api' by default (the Vercel rewrite -> the
 // serverless function). When VITE_API_BASE_URL is set (build-time), the UI
 // calls an always-on FastAPI host instead — required for full research runs,
@@ -50,11 +52,11 @@ async function safeFetchJson(url, options = {}) {
       data = JSON.parse(rawText);
     } catch (e) {
       if (res.status === 413) {
-        const err = new Error('File exceeds the 4 MB upload limit (HTTP 413).');
+        const err = new Error('File exceeds the 10 MB upload limit (HTTP 413).');
         err.status = 413;
         err.category = 'oversized_file';
         err.stage = 'uploading';
-        err.detail = 'File exceeds the 4 MB upload limit (HTTP 413).';
+        err.detail = 'File exceeds the 10 MB upload limit (HTTP 413).';
         throw err;
       }
       console.error(`[API NON-JSON RESPONSE] Status: ${res.status}, Raw text:`, rawText.slice(0, 200));
@@ -129,6 +131,14 @@ export async function fetchConversations() {
 export async function deleteConversation(conversationId) {
   return safeFetchJson(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}`, {
     method: 'DELETE',
+  });
+}
+
+export async function renameConversation(conversationId, title) {
+  return safeFetchJson(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title }),
   });
 }
 
@@ -352,10 +362,49 @@ export async function sendChatStream(message, projectId = null, conversationId =
 }
 
 export async function uploadRagDocument(file, workflow = 'knowledge_base') {
+  if (file && Number(file.size || 0) > CHUNK_UPLOAD_THRESHOLD_BYTES && typeof file.slice === 'function') {
+    const uploadId = `upl_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const totalChunks = Math.ceil(file.size / UPLOAD_CHUNK_BYTES);
+    for (let idx = 0; idx < totalChunks; idx += 1) {
+      const start = idx * UPLOAD_CHUNK_BYTES;
+      const end = Math.min(file.size, start + UPLOAD_CHUNK_BYTES);
+      const chunkForm = new FormData();
+      chunkForm.append('chunk', file.slice(start, end), file.name || 'document');
+      chunkForm.append('upload_id', uploadId);
+      chunkForm.append('chunk_index', String(idx));
+      await safeFetchJson(`${API_BASE}/files/chunk`, {
+        method: 'POST',
+        body: chunkForm,
+      });
+    }
+    return safeFetchJson(`${API_BASE}/files/chunk/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        upload_id: uploadId,
+        filename: file.name || 'document',
+        total_chunks: totalChunks,
+        workflow,
+      }),
+    });
+  }
   const formData = new FormData();
   formData.append('file', file);
   formData.append('workflow', workflow);
   return safeFetchJson(`${API_BASE}/files`, {
+    method: 'POST',
+    body: formData,
+  });
+}
+
+export async function fetchVoiceConfig() {
+  return safeFetchJson(`${API_BASE}/voice/config`);
+}
+
+export async function transcribeVoiceAudio(audioBlob, filename = 'voice.webm') {
+  const formData = new FormData();
+  formData.append('file', audioBlob, filename);
+  return safeFetchJson(`${API_BASE}/voice/transcribe`, {
     method: 'POST',
     body: formData,
   });

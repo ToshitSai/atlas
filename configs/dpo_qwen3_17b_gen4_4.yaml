@@ -1,0 +1,50 @@
+# Atlas Gen-4.4 QLoRA DPO Alignment Configuration (Phase 6)
+# Verified against trl==0.29.1, peft==0.21.0, transformers==4.57.6, RTX 5050 (8.52 GB VRAM)
+# NOTE: DPO training is BLOCKED until Phase-7 readiness gate passes (>= 100 human-reviewed approved pairs).
+
+stage: dpo_alignment
+candidate_id: qwen3-17b-gen4_4-dpo
+
+model:
+  base_model_id: Qwen/Qwen3-1.7B
+  sft_adapter_dir: training_artifacts/atlas-qwen3-1.7b-gen4_4-sft/adapter
+  manifest_path: models/atlas-qwen/manifest.json
+  load_in_4bit: true
+  quant_type: nf4
+  double_quant: true
+  compute_dtype: bfloat16
+
+dataset:
+  approved_jsonl: data/gen4_4/dpo/approved.jsonl
+  candidates_jsonl: data/gen4_4/dpo/candidates.jsonl
+  require_human_reviewed: true
+  min_approved_pairs: 100
+  val_split_ratio: 0.1
+  seed: 42
+
+lora:
+  # Attached SFT adapter is trained directly via PeftModel.from_pretrained(..., is_trainable=True)
+  r: 16
+  lora_alpha: 32
+  lora_dropout: 0.05
+  bias: none
+  task_type: CAUSAL_LM
+
+training:
+  output_dir: training_artifacts/atlas-qwen3-1.7b-gen4_4-dpo
+  beta: 0.1
+  epochs: 1.0
+  learning_rate: 5.0e-5
+  lr_scheduler_type: cosine
+  warmup_ratio: 0.05
+  per_device_batch_size: 1
+  gradient_accumulation_steps: 8
+  max_length: 1536
+  # Note: trl==0.29.1 DPOConfig does not accept max_prompt_length; max_length bounds full sequence.
+  gradient_checkpointing: true
+  bf16: true
+  eval_strategy: epoch
+  save_strategy: epoch
+  load_best_model_at_end: true
+  logging_steps: 5
+  seed: 42

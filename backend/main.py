@@ -23,7 +23,8 @@ import urllib.request
 import urllib.error
 import urllib.parse
 import logging
-from typing import Optional, Dict, Any
+from pydantic import BaseModel, Field
+from typing import Optional, Dict, Any, Mapping
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse, FileResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -52,25 +53,38 @@ BUILD_TIME = os.environ.get("ATLAS_BUILD_TIME") or datetime.now(timezone.utc).is
 # ---------------------------------------------------------------------------
 SESSION_COOKIE = "atlas_sid"
 SESSION_MAX_AGE = 60 * 60 * 24 * 365      # 1 year
-_configured_session_secret = (os.environ.get("SESSION_SIGNING_SECRET") or "").strip()
-if _configured_session_secret:
-    if len(_configured_session_secret.encode("utf-8")) < 32:
-        raise RuntimeError("SESSION_SIGNING_SECRET must contain at least 32 bytes.")
-    SESSION_SIGNING_SECRET = _configured_session_secret.encode("utf-8")
-else:
-    # Derive a persistent 32-byte key from private deployment credentials if
-    # SESSION_SIGNING_SECRET is not explicitly configured; fall back to an
-    # ephemeral 32-byte random secret in local/dev environments.
-    _private_seed = (
-        os.environ.get("DATABASE_URL")
-        or os.environ.get("BLOB_READ_WRITE_TOKEN")
-        or os.environ.get("OPENAI_API_KEY")
-        or ""
-    ).strip()
-    if _private_seed:
-        SESSION_SIGNING_SECRET = hashlib.sha256(f"atlas-sid-v1:{_private_seed}".encode("utf-8")).digest()
-    else:
-        SESSION_SIGNING_SECRET = secrets.token_bytes(32)
+
+
+def resolve_session_signing_secret(env: Optional[Mapping[str, str]] = None) -> bytes:
+    """Resolve the session-signing secret.
+
+    Production requires an explicit, stable SESSION_SIGNING_SECRET (>= 32 bytes)
+    and never derives a key from DATABASE_URL, API keys, or per-process randomness.
+    Non-production development/test runs may use an explicit dev secret or an
+    ephemeral in-memory random key.
+    """
+    src = env if env is not None else os.environ
+    configured = (src.get("SESSION_SIGNING_SECRET") or "").strip()
+    if configured:
+        encoded = configured.encode("utf-8")
+        if len(encoded) < 32:
+            raise RuntimeError("SESSION_SIGNING_SECRET must contain at least 32 bytes.")
+        return encoded
+
+    is_prod = (
+        (src.get("VERCEL_ENV") or "").strip().lower() == "production"
+        or (src.get("ATLAS_ENV") or "").strip().lower() == "production"
+    )
+    if is_prod:
+        raise RuntimeError(
+            "SESSION_SIGNING_SECRET (>= 32 bytes) is required in production. "
+            "Refusing to derive a signing secret from DATABASE_URL, API keys, or random bytes."
+        )
+    # Explicit development-only ephemeral key (never used in production)
+    return secrets.token_bytes(32)
+
+
+SESSION_SIGNING_SECRET = resolve_session_signing_secret()
 MAX_REQUEST_BYTES = 1_000_000             # 1 MB body cap for JSON chat/commands
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024       # 50 MB body cap for file uploads
 MAX_MESSAGE_CHARS = 8000                  # per-message cap (enforced in chat)
@@ -167,7 +181,7 @@ class AnonymousSessionMiddleware(BaseHTTPMiddleware):
 
         # Request-size guard: 1MB for normal JSON calls, 50MB for file upload routes.
         is_upload = (
-            path in ("/api/files", "/api/documents", "/api/files/analyze")
+            path in ("/api/files", "/api/documents", "/api/files/analyze", "/api/voice/transcribe")
             or path.startswith("/api/files")
             or path.startswith("/api/documents")
         )
@@ -409,7 +423,13 @@ def health_check(request: Request, deep: int = 0, models: int = 0):
     from backend import model_router
     from backend import llm as llm_mod
     from backend.embedding_registry import registry as emb_reg
+    from backend.model_manifest import resolve_runtime_model_identity
     from backend.rag_service import service as rag_svc
+
+    try:
+        model_identity = resolve_runtime_model_identity()
+    except Exception as exc:
+        model_identity = {"error": str(exc)}
 
     llm_configured = llm_mod.any_provider_configured()
     docker_ready = safe_docker_check()
@@ -451,6 +471,7 @@ def health_check(request: Request, deep: int = 0, models: int = 0):
         "databaseDetails": db_diag,
         "llm": llm_configured,
         "llmExecution": get_llm_telemetry(),
+        "modelIdentity": model_identity,
         "modelRouting": model_router.snapshot(),
         "embeddings": {
             "provider": default_profile.provider,
@@ -735,6 +756,44 @@ def config_status():
             "scrapeDoConfigured": bool(os.environ.get("SCRAPE_DO_API_KEY")),
         },
     }
+
+@app.get("/api/voice/config")
+def voice_config():
+    """Return secret-free speech-to-text configuration status."""
+    from backend.voice_service import is_assemblyai_configured
+    configured = is_assemblyai_configured()
+    return {
+        "configured": configured,
+        "provider": "assemblyai" if configured else "browser",
+    }
+
+
+@app.post("/api/voice/transcribe")
+async def transcribe_voice(file: UploadFile = File(...)):
+    """Transcribe recorded microphone audio via AssemblyAI."""
+    from backend.voice_service import (
+        MAX_VOICE_AUDIO_BYTES,
+        VoiceNotConfiguredError,
+        VoiceTranscriptionError,
+        transcribe_audio_bytes,
+    )
+    content = await _read_upload_limited(file, MAX_VOICE_AUDIO_BYTES)
+    try:
+        return await asyncio.to_thread(
+            transcribe_audio_bytes,
+            content,
+            filename=file.filename or "voice.webm",
+        )
+    except VoiceNotConfiguredError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": str(exc), "error": str(exc), "fallback": "browser"},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except VoiceTranscriptionError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
 
 @app.get("/api/settings")
 def get_settings(request: Request):
@@ -1742,11 +1801,17 @@ async def chat_stream_endpoint(payload: dict, request: Request):
 
 
     def run_chat():
+        from backend.llm import StreamInterruptedError
         try:
             result_box["result"] = asyncio.run(
                 chat_endpoint(payload, request, activity_callback=publish, token_callback=publish_token,
                               cancel_check=cancel_event.is_set)
             )
+        except StreamInterruptedError as int_err:
+            logger.warning("[CHAT STREAM INTERRUPTED] provider=%s", int_err.provider or "unknown")
+            result_box["error"] = "The response stream was interrupted before completion. Partial output is preserved above; please retry."
+            result_box["interrupted"] = True
+            result_box["partial_text"] = result_box.get("streamed_text") or int_err.partial_text
         except HTTPException as http_exc:
             # An intended, user-facing rejection (e.g. message too long, rate
             # limit). Its detail is safe to surface verbatim.
@@ -1802,7 +1867,11 @@ async def chat_stream_endpoint(payload: dict, request: Request):
         # emit a final event after an error, otherwise the client can promote
         # incomplete text to a completed answer.
         if result_box.get("error"):
-            yield f"event: error\ndata: {json.dumps({'error': result_box['error'], 'timestamp': int(time.time() * 1000)})}\n\n"
+            err_payload = {"error": result_box["error"], "timestamp": int(time.time() * 1000)}
+            if result_box.get("interrupted"):
+                err_payload["incomplete"] = True
+                err_payload["partialText"] = result_box.get("partial_text") or delivered_text
+            yield f"event: error\ndata: {json.dumps(err_payload)}\n\n"
         else:
             result = result_box.get("result") or {}
             # The answer is normally streamed live via answer_delta while the
@@ -2039,6 +2108,20 @@ def delete_conversation_endpoint(conversation_id: str, request: Request):
     if not deleted:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return {"deleted": True, "id": conversation_id}
+
+
+class RenameConversationRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=120)
+
+
+@app.patch("/api/conversations/{conversation_id}")
+def rename_conversation_endpoint(conversation_id: str, body: RenameConversationRequest, request: Request):
+    """Rename a conversation owned by the currently signed-in user."""
+    user = _require_authenticated_user(request)
+    renamed = store.rename_conversation(conversation_id, owner_id=user["id"], title=body.title)
+    if not renamed:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return renamed
 
 
 def _issue_session_cookies(response: Response, request: Request, sid: str) -> None:
@@ -2315,27 +2398,8 @@ async def analyze_file(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@app.post("/api/files")
-@app.post("/api/documents")
-async def upload_rag_file(
-    file: UploadFile = File(...),
-    workflow: Optional[str] = Form(None),
-    request: Request = None
-):
-    """Store, parse, embed and index a document or image using Atlas Unified RAG Service."""
-    from backend.rag_service import service as rag_svc
-    name = file.filename or "document"
-    content = await _read_upload_limited(file, 50 * 1024 * 1024)
-    owner = getattr(request.state, "anon_id", "") if request else ""
-    if not owner or owner == "anonymous":
-        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
-
-    # Determine workflow: "knowledge_base" or "chat_attachment"
-    wf = workflow
-    if not wf and request:
-        wf = request.query_params.get("workflow")
-    wf = wf or "knowledge_base"
-
+def _ingest_rag_bytes(rag_svc, name: str, content: bytes, owner: str, wf: str):
+    """Ingest raw file bytes into Atlas Unified RAG Service and return uniform JSON/error responses."""
     try:
         doc_info = rag_svc.ingest_document(name, content, owner_session=owner, workflow=wf)
         return {
@@ -2367,6 +2431,90 @@ async def upload_rag_file(
             status_code=status_code,
             content={"detail": err_msg, "error": err_msg, "category": category, "stage": stage}
         )
+
+
+@app.post("/api/files/chunk")
+async def upload_rag_file_chunk(
+    chunk: UploadFile = File(...),
+    upload_id: str = Form(...),
+    chunk_index: int = Form(...),
+    request: Request = None,
+):
+    """Store one binary chunk (<= 3.5 MB) for serverless-safe 10 MB RAG uploads."""
+    owner = getattr(request.state, "anon_id", "") if request else ""
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
+    content = await _read_upload_limited(chunk, int(3.5 * 1024 * 1024))
+    try:
+        store.save_upload_chunk(upload_id=upload_id, owner_id=owner, chunk_index=chunk_index, data_bytes=content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "upload_id": upload_id, "chunk_index": chunk_index, "bytes": len(content)}
+
+
+class CompleteChunkedUploadRequest(BaseModel):
+    upload_id: str
+    filename: str
+    total_chunks: int = Field(..., ge=1, le=32)
+    workflow: Optional[str] = "knowledge_base"
+
+
+@app.post("/api/files/chunk/complete")
+def complete_rag_file_chunked(body: CompleteChunkedUploadRequest, request: Request):
+    """Reassemble uploaded chunks up to 10 MB and ingest into Atlas Unified RAG Service."""
+    from backend.rag_service import service as rag_svc
+    owner = getattr(request.state, "anon_id", "") if request else ""
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
+    try:
+        content = store.assemble_upload_chunks(
+            upload_id=body.upload_id,
+            owner_id=owner,
+            total_chunks=body.total_chunks,
+            max_bytes=10 * 1024 * 1024,
+        )
+    except ValueError as val_err:
+        err_msg = str(val_err)
+        is_oversize = "exceeds" in err_msg.lower() or "limit" in err_msg.lower()
+        return JSONResponse(
+            status_code=413 if is_oversize else 400,
+            content={"detail": err_msg, "error": err_msg, "category": "oversized_file" if is_oversize else "uploading_error", "stage": "uploading"},
+        )
+    wf = body.workflow or "knowledge_base"
+    try:
+        return _ingest_rag_bytes(rag_svc, body.filename or "document", content, owner, wf)
+    except Exception as exc:
+        exc_name = type(exc).__name__
+        exc_str = str(exc)
+        logger.error("[RAG CHUNKED UPLOAD ERROR] error_type=%s", exc_name)
+        if "database" in exc_str.lower() or "postgres" in exc_str.lower() or "connection" in exc_str.lower() or "psycopg" in exc_name.lower():
+            return JSONResponse(status_code=503, content={"detail": "Database connection unavailable for persistent document indexing.", "error": "Database connection unavailable for persistent document indexing.", "category": "database_unavailable", "stage": "indexing"})
+        return JSONResponse(status_code=500, content={"detail": f"Document processing failed ({exc_name}).", "error": f"Document processing failed ({exc_name}).", "category": "indexing_failed", "stage": "indexing"})
+
+
+@app.post("/api/files")
+@app.post("/api/documents")
+async def upload_rag_file(
+    file: UploadFile = File(...),
+    workflow: Optional[str] = Form(None),
+    request: Request = None
+):
+    """Store, parse, embed and index a document or image using Atlas Unified RAG Service."""
+    from backend.rag_service import service as rag_svc
+    name = file.filename or "document"
+    content = await _read_upload_limited(file, 50 * 1024 * 1024)
+    owner = getattr(request.state, "anon_id", "") if request else ""
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication or valid session required.")
+
+    # Determine workflow: "knowledge_base" or "chat_attachment"
+    wf = workflow
+    if not wf and request:
+        wf = request.query_params.get("workflow")
+    wf = wf or "knowledge_base"
+
+    try:
+        return _ingest_rag_bytes(rag_svc, name, content, owner, wf)
     except Exception as exc:
         exc_name = type(exc).__name__
         exc_str = str(exc)

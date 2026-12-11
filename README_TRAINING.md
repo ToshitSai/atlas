@@ -1,6 +1,6 @@
 # QLoRA training on Windows
 
-This pipeline is designed for an 8 GB RTX 5050. It defaults to the Hugging Face `Qwen/Qwen3-8B` checkpoint (Qwen3 8B instruct/chat behavior is provided by its chat template); if that model does not fit, pass `--model deepseek-ai/DeepSeek-R1-Distill-Qwen-7B` and record that fallback in your experiment notes.
+Canonical Atlas model identity is defined in `models/atlas-qwen/manifest.json` (`base_model_id: Qwen/Qwen3-1.7B`, `api_model_alias: qwen3-1.7b-gen4`, tested `max_input_tokens: 2048`). The Gen-4.3/4.4 pipeline (`scripts/run_gen4_3_pipeline.py`) delegates QLoRA SFT to the shared `finetuning/sft_trainer.py` trainer with checkpointing, resume support, dataset validation, and adapter compatibility verification. Larger experimental configs (such as `configs/qlora_qwen3_8b.yaml`) remain available when explicitly selected.
 
 ```powershell
 uv venv training_env --python 3.12

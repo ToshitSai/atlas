@@ -24,6 +24,7 @@ import {
   fetchConversations,
   fetchConversationMessages,
   deleteConversation,
+  renameConversation,
   fetchCurrentUser,
   signUpAccount,
   signInAccount,
@@ -442,6 +443,21 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
     setHistoryItems((prev) => prev.filter((item) => (item.conversationId || item.id) !== id));
     if (conversationId === id) {
       handleNewQuestion();
+    }
+  };
+
+  const handleRenameConversation = async (id, title) => {
+    const cleanTitle = String(title || '').trim();
+    if (!id || !cleanTitle) return;
+    setHistoryItems((prev) =>
+      prev.map((item) =>
+        (item.conversationId || item.id) === id ? { ...item, title: cleanTitle } : item
+      )
+    );
+    try {
+      await renameConversation(id, cleanTitle);
+    } catch {
+      refreshConversations();
     }
   };
 
@@ -948,7 +964,12 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
       setConversationTurns((prev) => prev.map((turn) => {
         if (turn.id !== turnId) return turn;
         if (turn.answer && turn.answer.trim().length > 0) {
-          return { ...turn, isLoading: false };
+          return {
+            ...turn,
+            isLoading: false,
+            incomplete: true,
+            error: typeof err?.message === 'string' ? err.message : 'Response interrupted before completion',
+          };
         }
         return {
           ...turn,
@@ -956,10 +977,10 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
           error: typeof err?.message === 'string' ? err.message : 'Error generating response'
         };
       }));
-      setSessionState(() => (streamedAnyText ? 'COMPLETE' : 'FAILED'));
+      setSessionState('FAILED');
       setErrorFeedback(() => {
-        if (streamedAnyText) return null;
-        return err?.name === 'TypeError' ? 'Connection lost' : `Submission failed: ${err.message || 'Unknown error'}`;
+        if (err?.name === 'TypeError') return 'Connection lost';
+        return typeof err?.message === 'string' ? err.message : 'Submission failed';
       });
     } finally {
       if (requestControllerRef.current === requestController) {
@@ -1133,6 +1154,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
           activeConversationId={conversationId}
           onSelectHistoryItem={handleSelectConversation}
           onDeleteHistoryItem={handleDeleteConversation}
+          onRenameHistoryItem={handleRenameConversation}
           currentUser={currentUser}
           onOpenAuth={(mode) => {
             if (onNavigateAuth) {
@@ -1161,6 +1183,8 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
               try { localStorage.setItem('atlas-model', m); } catch {}
             }}
             onOpenMobileMenu={() => setIsMobileNavOpen(true)}
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={() => setSidebarOpen((open) => !open)}
             onLogIn={() => onNavigateAuth ? onNavigateAuth('signin') : setAuthModalOpen(true)}
             onSignUp={() => onNavigateAuth ? onNavigateAuth('signup') : setAuthModalOpen(true)}
             onSubmitQuery={(q, onSuccessOrOpts, maybeOpts) => handleSendQuestion(q, onSuccessOrOpts, maybeOpts)}
@@ -1214,6 +1238,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
           activeConversationId={conversationId}
           onSelectHistoryItem={handleSelectConversation}
           onDeleteHistoryItem={handleDeleteConversation}
+          onRenameHistoryItem={handleRenameConversation}
           currentUser={currentUser}
           onOpenAuth={(mode) => {
             if (onNavigateAuth) {
@@ -1332,6 +1357,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
         activeConversationId={conversationId}
         onSelectHistoryItem={handleSelectConversation}
         onDeleteHistoryItem={handleDeleteConversation}
+        onRenameHistoryItem={handleRenameConversation}
         currentUser={currentUser}
         onOpenAuth={(mode) => {
           if (onNavigateAuth) {
@@ -1381,6 +1407,22 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
                 <span>+ New</span>
               </button>
             </header>
+            {!sidebarOpen && (
+              <div className="hidden md:flex items-center px-4 pt-3 shrink-0 z-20">
+                <button
+                  type="button"
+                  onClick={() => setSidebarOpen(true)}
+                  aria-label="Open sidebar"
+                  title="Open sidebar"
+                  className="h-8 w-8 rounded-lg flex items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--text-main)] hover:bg-[var(--surface-hover)] cursor-pointer"
+                >
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" stroke="currentColor" strokeWidth="1.4" />
+                    <path d="M5.75 2.5v11" stroke="currentColor" strokeWidth="1.4" />
+                  </svg>
+                </button>
+              </div>
+            )}
             
             {/* View Switching based on activeNav destination */}
             {activeNav === 'research' && (
@@ -1494,6 +1536,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
                 onRetryLoad={() => refreshConversations()}
                 onSelectHistoryItem={handleSelectConversation}
                 onDeleteHistoryItem={handleDeleteConversation}
+                onRenameHistoryItem={handleRenameConversation}
               />
             )}
 

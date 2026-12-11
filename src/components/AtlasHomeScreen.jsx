@@ -1,27 +1,29 @@
 import React, { useState, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
 import { uploadRagDocument } from "../api";
+import { useVoiceInput } from "../hooks/useVoiceInput";
 import { MAX_UPLOAD_FILE_BYTES, formatOversizedFileError, formatUploadError } from "../utils/uploadLimits";
+import { CHAT_MODEL_OPTIONS, findChatModelOption } from "../utils/modelOptions";
 import AttachmentArea from "./AttachmentArea";
 import ImageLightbox from "./ImageLightbox";
 
 var TOKENS = {
   sans: '"Inter","Segoe UI",-apple-system,system-ui,sans-serif',
   mono: '"SF Mono",ui-monospace,Menlo,monospace',
-  bg: "#FAFAF9",
-  side: "#F4F4F2",
-  card: "#FFFFFF",
-  ink: "#0D0C0A",
-  ink2: "#44403B",
-  ink3: "#A8A29E",
-  line: "#E9E7E1",
-  hoverLine: "#C4BCA9",
-  yellow: "#FFD800",
-  amber: "#B8890A",
-  amberBright: "#FFB000",
-  chip: "#FCF7DF",
-  activeBorder: "#F0E2A8",
-  mutedPill: "#A8A293",
+  bg: "var(--bg-main, #FAFAF9)",
+  side: "var(--bg-left-nav, #F4F4F2)",
+  card: "var(--surface, #FFFFFF)",
+  ink: "var(--text-main, #0D0C0A)",
+  ink2: "var(--text-body, #44403B)",
+  ink3: "var(--text-muted, #A8A29E)",
+  line: "var(--border-subtle, #E9E7E1)",
+  hoverLine: "var(--border-emphasis, #C4BCA9)",
+  yellow: "var(--accent-yellow, #FFD800)",
+  amber: "var(--accent-amber, #B8890A)",
+  amberBright: "var(--accent-yellow, #FFB000)",
+  chip: "var(--surface-alt, #FCF7DF)",
+  activeBorder: "var(--border-emphasis, #F0E2A8)",
+  mutedPill: "var(--text-muted, #A8A293)",
 };
 
 var LOGO_TILES = [
@@ -62,12 +64,7 @@ var MODE_OPTIONS = [
   { id: "fast", label: "Fast" },
 ];
 
-var MODEL_OPTIONS = [
-  { id: "Atlas Research (Gen-4 Local)", label: "Atlas Research", tag: "Gen-4" },
-  { id: "Atlas Large", label: "Atlas Large", tag: "Frontier" },
-  { id: "Atlas Balanced", label: "Atlas Balanced", tag: "Frontier" },
-  { id: "Atlas Fast", label: "Atlas Fast", tag: "Frontier" },
-];
+var MODEL_OPTIONS = CHAT_MODEL_OPTIONS;
 
 var GREETING_SETS = {
   morning: [
@@ -168,6 +165,8 @@ export default function AtlasHomeScreen(props) {
   var onSignUp = safeProps.onSignUp;
   var onSubmitQuery = safeProps.onSubmitQuery;
   var onOpenMobileMenu = safeProps.onOpenMobileMenu;
+  var sidebarOpen = safeProps.sidebarOpen !== undefined ? Boolean(safeProps.sidebarOpen) : true;
+  var onToggleSidebar = safeProps.onToggleSidebar;
 
   var queryState = useState(function () {
     try {
@@ -193,93 +192,19 @@ export default function AtlasHomeScreen(props) {
   var attachmentNotice = attachmentNoticeState[0];
   var setAttachmentNotice = attachmentNoticeState[1];
   var pendingSendRef = useRef(null);
-  var listeningState = useState(false);
-  var isListening = listeningState[0];
-  var setIsListening = listeningState[1];
-  var speechErrorState = useState("");
-  var speechError = speechErrorState[0];
-  var setSpeechError = speechErrorState[1];
-  var recognitionRef = useRef(null);
-  var baseVoiceTextRef = useRef("");
-
-  useEffect(function () {
-    return function () {
-      if (recognitionRef.current) {
-        try { recognitionRef.current.abort(); } catch (e) {}
-        recognitionRef.current = null;
-      }
-    };
-  }, []);
-
-  function stopListening() {
-    if (recognitionRef.current) {
-      try { recognitionRef.current.stop(); } catch (e) {
-        try { recognitionRef.current.abort(); } catch (err) {}
-      }
-      recognitionRef.current = null;
-    }
-    setIsListening(false);
-  }
-
-  function toggleListening(e) {
-    if (e && typeof e.preventDefault === "function") e.preventDefault();
-    setSpeechError("");
-    var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      setSpeechError("Voice input is not supported in this browser.");
-      return;
-    }
-    if (isListening) {
-      stopListening();
-      return;
-    }
-    try {
-      var recog = new SpeechRecognition();
-      recog.continuous = true;
-      recog.interimResults = true;
-      recog.lang = "en-US";
-      baseVoiceTextRef.current = query ? (query.endsWith(" ") ? query : query + " ") : "";
-
-      recog.onstart = function () {
-        setIsListening(true);
-        setSpeechError("");
-      };
-      recog.onresult = function (event) {
-        var interim = "";
-        var finalTxt = "";
-        for (var i = event.resultIndex; i < event.results.length; i++) {
-          if (event.results[i].isFinal) {
-            finalTxt += event.results[i][0].transcript;
-          } else {
-            interim += event.results[i][0].transcript;
-          }
-        }
-        if (finalTxt) {
-          baseVoiceTextRef.current += finalTxt + " ";
-        }
-        setQuery(baseVoiceTextRef.current + interim);
-      };
-      recog.onerror = function (event) {
-        if (event.error === "not-allowed") {
-          setSpeechError("Microphone permission denied. Please allow microphone access.");
-        } else if (event.error !== "no-speech") {
-          setSpeechError("Voice input error (" + event.error + ").");
-        }
-        stopListening();
-      };
-      recog.onend = function () {
-        setIsListening(false);
-        recognitionRef.current = null;
-      };
-      recognitionRef.current = recog;
-      recog.start();
+  var voice = useVoiceInput({
+    text: query,
+    setText: setQuery,
+    onFocusInput: function () {
       if (textareaRef.current) textareaRef.current.focus();
-    } catch (err) {
-      setIsListening(false);
-      recognitionRef.current = null;
-      setSpeechError("Could not start voice input. Please try again.");
-    }
-  }
+    },
+  });
+  var isListening = voice.isListening;
+  var isTranscribing = voice.isTranscribing;
+  var speechError = voice.speechError;
+  var setSpeechError = voice.setSpeechError;
+  var toggleListening = voice.toggleListening;
+  var stopListening = voice.stopListening;
 
   useEffect(function () {
     if (!pendingSendRef.current) return;
@@ -625,7 +550,7 @@ export default function AtlasHomeScreen(props) {
 
   var typedPlaceholder = (PHRASES[phraseIdx] || "").slice(0, charIdx);
   var currentModeObj = MODE_OPTIONS.find(function (m) { return m.id === selectedMode; }) || MODE_OPTIONS[1];
-  var currentModelObj = MODEL_OPTIONS.find(function (m) { return m.id === selectedModel; }) || MODEL_OPTIONS[0];
+  var currentModelObj = findChatModelOption(selectedModel);
   var isMultiline = inputHeight > 32;
 
   return (
@@ -725,6 +650,38 @@ export default function AtlasHomeScreen(props) {
         }}
       >
         <div style={{ position: "relative", display: "flex", alignItems: "center", gap: 8 }}>
+          {!sidebarOpen && typeof onToggleSidebar === "function" && (
+            <motion.button
+              type="button"
+              aria-label="Open sidebar"
+              title="Open sidebar"
+              whileHover={{ y: -1, backgroundColor: "rgba(0,0,0,0.035)" }}
+              onClick={function () {
+                if (typeof window !== "undefined" && window.innerWidth < 768 && typeof onOpenMobileMenu === "function") {
+                  onOpenMobileMenu();
+                } else {
+                  onToggleSidebar();
+                }
+              }}
+              style={{
+                width: 34,
+                height: 34,
+                border: "1px solid " + TOKENS.line,
+                background: TOKENS.card,
+                borderRadius: 10,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+                color: TOKENS.ink2,
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" stroke="currentColor" strokeWidth="1.4" />
+                <path d="M5.75 2.5v11" stroke="currentColor" strokeWidth="1.4" />
+              </svg>
+            </motion.button>
+          )}
           <div data-atlas-dropdown="true" style={{ position: "relative" }}>
             <motion.button
               type="button"
@@ -1206,9 +1163,6 @@ export default function AtlasHomeScreen(props) {
                         }}
                       >
                         <span>{opt.label}</span>
-                        {active && (
-                          <span style={{ fontSize: 12, color: TOKENS.ink }}>{"\u2713"}</span>
-                        )}
                       </button>
                     );
                   })}
@@ -1219,13 +1173,14 @@ export default function AtlasHomeScreen(props) {
             {/* d) Qwen-style Voice (when empty) -> Send (when typing/attached) button */}
             {(function () {
               var hasDraftOrAttachment = Boolean((query && query.trim()) || attachments.length > 0);
-              var showSend = hasDraftOrAttachment && !isListening;
+              var showSend = hasDraftOrAttachment && !isListening && !isTranscribing;
               return (
                 <motion.button
                   type={showSend ? "submit" : "button"}
                   onClick={showSend ? undefined : toggleListening}
-                  aria-label={isListening ? "Stop voice input" : (showSend ? "Send" : "Voice input")}
-                  title={isListening ? "Stop listening" : (showSend ? "Send (Enter)" : "Click to speak")}
+                  disabled={isTranscribing}
+                  aria-label={isTranscribing ? "Transcribing voice" : (isListening ? "Stop voice input" : (showSend ? "Send" : "Voice input"))}
+                  title={isTranscribing ? "Transcribing with AssemblyAI…" : (isListening ? "Stop listening" : (showSend ? "Send (Enter)" : "Click to speak"))}
                   whileHover={{ scale: 1.08 }}
                   whileTap={{ scale: 0.92 }}
                   style={{
@@ -1237,13 +1192,16 @@ export default function AtlasHomeScreen(props) {
                     display: "inline-flex",
                     alignItems: "center",
                     justifyContent: "center",
-                    cursor: "pointer",
+                    cursor: isTranscribing ? "wait" : "pointer",
                     marginLeft: 6,
                     flexShrink: 0,
+                    opacity: isTranscribing ? 0.75 : 1,
                     boxShadow: isListening ? "0 0 0 4px rgba(241,90,58,0.22)" : "none",
                   }}
                 >
-                  {isListening ? (
+                  {isTranscribing ? (
+                    <span style={{ width: 12, height: 12, borderRadius: "50%", border: "2px solid " + TOKENS.yellow, borderTopColor: "transparent", display: "block", animation: "spin 0.8s linear infinite" }} />
+                  ) : isListening ? (
                     <span style={{ width: 11, height: 11, borderRadius: 2, backgroundColor: "#FFFFFF", display: "block" }} />
                   ) : showSend ? (
                     <IconArrowUp size={15} color={TOKENS.yellow} />

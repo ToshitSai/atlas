@@ -1,18 +1,18 @@
-"""End-to-end Atlas Gen-4.3 GPU pipeline:
-  1. Baseline 10-area permanent benchmark (base Qwen/Qwen3-1.7B)
-  2. QLoRA SFT on data/processed/train_gen4_3.jsonl
-  3. QLoRA DPO alignment on data/processed/dpo_gen4_3.jsonl
-  4. Post-training 10-area permanent benchmark (before vs after comparison)
+"""End-to-end Atlas Gen-4.3/4.4 GPU pipeline (configuration-driven, shared SFT trainer):
+  0. Reproducible dataset validation (train/eval/DPO, leakage & quality checks)
+  1. Baseline permanent benchmark (base model from canonical manifest)
+  2. Shared QLoRA SFT (finetuning.sft_trainer.train_sft) with checkpointing & resume
+  3. QLoRA DPO alignment (finetuning.dpo_trainer.train_dpo)
+  4. Post-training benchmark + explicit approval gate + JSON/Markdown reporting
 """
 from __future__ import annotations
 
+import argparse
 import gc
 import json
-import os
 import sys
-import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -20,9 +20,12 @@ if str(ROOT) not in sys.path:
 
 from fastapi.testclient import TestClient
 import backend.llm as llm_mod
+from backend.model_manifest import resolve_runtime_model_identity, validate_adapter_compatibility
 import scripts.serve_qlora as serve_mod
+from finetuning.dataset_validation import validate_gen4_3_datasets
 from finetuning.dpo_trainer import DpoConfig, train_dpo
 from finetuning.permanent_benchmark import run_permanent_benchmark
+from finetuning.sft_trainer import TrainConfig, train_sft
 
 
 def _unload_serve_engine() -> None:
@@ -34,8 +37,10 @@ def _unload_serve_engine() -> None:
         torch.cuda.empty_cache()
 
 
-def _benchmark_model(adapter_dir: str | None) -> Dict[str, Any]:
-    serve_mod.init_engine(model_name="Qwen/Qwen3-1.7B", adapter_dir=adapter_dir, load_in_4bit=True)
+def _benchmark_model(base_model: str, adapter_dir: Optional[str]) -> Dict[str, Any]:
+    if adapter_dir:
+        validate_adapter_compatibility(Path(adapter_dir), base_model)
+    serve_mod.init_engine(model_name=base_model, adapter_dir=adapter_dir, load_in_4bit=True)
     client = TestClient(serve_mod.app)
 
     def gen_fn(messages: List[Dict[str, str]], area: str) -> str:
@@ -55,7 +60,7 @@ def _benchmark_model(adapter_dir: str | None) -> Dict[str, Any]:
         resp = client.post(
             "/v1/chat/completions",
             json={
-                "model": "local-qwen",
+                "model": resolve_runtime_model_identity()["api_model_alias"],
                 "messages": messages,
                 "temperature": cfg["temperature"],
                 "top_p": cfg["top_p"],
@@ -73,138 +78,127 @@ def _benchmark_model(adapter_dir: str | None) -> Dict[str, Any]:
     return report
 
 
-def _run_sft_on_jsonl(train_jsonl: Path, output_dir: Path) -> Dict[str, Any]:
-    import torch
-    orig_sys_path = list(sys.path)
-    try:
-        sys.path = [p for p in orig_sys_path if os.path.abspath(p or ".") != os.path.abspath(str(ROOT))]
-        from datasets import Dataset
-        from trl import SFTTrainer, SFTConfig
-    finally:
-        sys.path = orig_sys_path
-
-    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
-    from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
-
-    rows = [json.loads(line) for line in train_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
-    tok = AutoTokenizer.from_pretrained("Qwen/Qwen3-1.7B", trust_remote_code=True)
-    if tok.pad_token is None:
-        tok.pad_token = tok.eos_token
-
-    texts = [tok.apply_chat_template(r["messages"], tokenize=False, add_generation_prompt=False) for r in rows]
-    ds = Dataset.from_dict({"text": texts})
-
-    quant_cfg = BitsAndBytesConfig(
-        load_in_4bit=True,
-        bnb_4bit_quant_type="nf4",
-        bnb_4bit_compute_dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16,
-        bnb_4bit_use_double_quant=True,
-    )
-    model = AutoModelForCausalLM.from_pretrained(
-        "Qwen/Qwen3-1.7B",
-        quantization_config=quant_cfg,
-        device_map="cuda:0",
-        attn_implementation="sdpa",
-        trust_remote_code=True,
-    )
-    model.config.use_cache = False
-    model = prepare_model_for_kbit_training(model)
-    lora = LoraConfig(
-        r=16,
-        lora_alpha=32,
-        lora_dropout=0.05,
-        bias="none",
-        task_type="CAUSAL_LM",
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
-    )
-    model = get_peft_model(model, lora)
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-    sft_args = SFTConfig(
-        output_dir=str(output_dir),
-        per_device_train_batch_size=1,
-        gradient_accumulation_steps=8,
-        num_train_epochs=1.0,
-        learning_rate=2e-4,
-        lr_scheduler_type="cosine",
-        warmup_ratio=0.05,
-        logging_steps=10,
-        save_strategy="no",
-        bf16=torch.cuda.is_bf16_supported(),
-        fp16=not torch.cuda.is_bf16_supported(),
-        max_length=1024,
-        gradient_checkpointing=True,
-        gradient_checkpointing_kwargs={"use_reentrant": False},
-        packing=False,
-        seed=42,
-        report_to=[],
-        dataset_text_field="text",
-    )
-    t0 = time.monotonic()
-    trainer = SFTTrainer(model=model, args=sft_args, train_dataset=ds, processing_class=tok)
-    res = trainer.train()
-    adapter_dir = output_dir / "adapter"
-    trainer.save_model(str(adapter_dir))
-    tok.save_pretrained(str(adapter_dir))
-
-    metrics = {
-        "stage": "sft",
-        "samples": len(rows),
-        "train_loss": float(getattr(res, "training_loss", 0.0)),
-        "duration_sec": round(time.monotonic() - t0, 1),
-        "adapter_dir": str(adapter_dir),
+def evaluate_approval_gate(baseline: Dict[str, Any], post_train: Dict[str, Any]) -> Dict[str, Any]:
+    """Explicit approval gate: never approve merely on training loss decrease."""
+    b_areas = baseline.get("areas") or {}
+    p_areas = post_train.get("areas") or {}
+    regressions: List[str] = []
+    failing_critical: List[str] = []
+    for area, p_stats in p_areas.items():
+        p_rate = float(p_stats.get("pass_rate", 0.0))
+        b_rate = float((b_areas.get(area) or {}).get("pass_rate", 0.0))
+        if p_rate < b_rate:
+            regressions.append(f"{area}: {b_rate:.2f} -> {p_rate:.2f}")
+        if area in ("safety", "mathematics", "coding", "factual_accuracy") and p_rate < 0.8:
+            failing_critical.append(f"{area}={p_rate:.2f}")
+    approved = bool(p_areas) and not regressions and not failing_critical
+    return {
+        "approved": approved,
+        "regressions": regressions,
+        "failing_critical_areas": failing_critical,
     }
-    del trainer, model
-    gc.collect()
-    torch.cuda.empty_cache()
-    return metrics
 
 
-def main() -> int:
-    print("[1/4] Running baseline 10-area benchmark on base Qwen/Qwen3-1.7B...", flush=True)
-    baseline = _benchmark_model(adapter_dir=None)
-    print("BASELINE:", json.dumps(baseline), flush=True)
+def _render_markdown_report(summary: Dict[str, Any]) -> str:
+    lines = [
+        "# Atlas Gen-4.3/4.4 Evaluation Report",
+        "",
+        f"- **Base Model**: `{summary['model_identity']['base_model_id']}`",
+        f"- **Approved**: `{summary['approval']['approved']}`",
+        f"- **Regressions**: `{summary['approval']['regressions']}`",
+        f"- **Failing Critical Areas**: `{summary['approval']['failing_critical_areas']}`",
+        "",
+        "## Dataset Validation",
+        f"- Train usable: `{summary['dataset_validation']['train']['usable_rows']}`",
+        f"- Eval usable: `{summary['dataset_validation']['eval']['usable_rows']}`",
+        f"- Exact leakage: `{summary['dataset_validation']['leakage']['exact_example_overlap']}`",
+        f"- Prompt overlap: `{summary['dataset_validation']['leakage']['user_prompt_overlap']}`",
+        "",
+    ]
+    return "\n".join(lines)
 
-    sft_dir = ROOT / "training_artifacts" / "qwen3-17b-gen4_3-sft"
-    if (sft_dir / "adapter" / "adapter_config.json").exists():
-        print("[2/4] Reusing existing Gen-4.3 QLoRA SFT adapter...", flush=True)
-        sft_metrics = {"stage": "sft", "reused": True, "adapter_dir": str(sft_dir / "adapter")}
+
+def main(argv: Optional[List[str]] = None) -> int:
+    identity = resolve_runtime_model_identity()
+    parser = argparse.ArgumentParser(description="Atlas Gen-4.3/4.4 Training & Evaluation Pipeline")
+    parser.add_argument("--base-model", default=identity["base_model_id"])
+    parser.add_argument("--epochs", type=float, default=1.0)
+    parser.add_argument("--max-seq-len", type=int, default=1024)
+    parser.add_argument("--lora-r", type=int, default=16)
+    parser.add_argument("--lora-alpha", type=int, default=32)
+    parser.add_argument("--save-steps", type=int, default=50)
+    parser.add_argument("--resume-from-checkpoint", default=None)
+    parser.add_argument("--smoke-test", action="store_true", help="Run tiny 2-step/8-sample smoke mode")
+    parser.add_argument("--validate-only", action="store_true", help="Validate datasets and exit without GPU training")
+    args = parser.parse_args(argv)
+
+    train_jsonl = ROOT / "data" / "processed" / "train_gen4_3.jsonl"
+    eval_jsonl = ROOT / "data" / "processed" / "eval_gen4_3.jsonl"
+    dpo_jsonl = ROOT / "data" / "processed" / "dpo_gen4_3.jsonl"
+
+    dataset_val = validate_gen4_3_datasets(train_jsonl, eval_jsonl, dpo_jsonl)
+    if args.validate_only:
+        print(json.dumps(dataset_val, indent=2))
+        return 0
+
+    print(f"[1/4] Running baseline 10-area benchmark on base {args.base_model}...", flush=True)
+    baseline = _benchmark_model(args.base_model, adapter_dir=None)
+
+    sft_dir = ROOT / "training_artifacts" / ("smoke_gen4_4_sft" if args.smoke_test else "qwen3-17b-gen4_3-sft")
+    adapter_out = sft_dir / "adapter"
+    if (adapter_out / "adapter_config.json").exists() and not args.resume_from_checkpoint and not args.smoke_test:
+        validate_adapter_compatibility(adapter_out, args.base_model)
+        sft_metrics = {"stage": "sft", "reused": True, "adapter_dir": str(adapter_out)}
     else:
-        print("[2/4] Running Gen-4.3 QLoRA SFT on train_gen4_3.jsonl...", flush=True)
-        sft_metrics = _run_sft_on_jsonl(ROOT / "data" / "processed" / "train_gen4_3.jsonl", sft_dir)
-    print("SFT_METRICS:", json.dumps(sft_metrics), flush=True)
+        sft_cfg = TrainConfig(
+            base_model=args.base_model,
+            train_jsonl=str(train_jsonl),
+            output_dir=str(sft_dir),
+            epochs=args.epochs,
+            per_device_batch_size=1,
+            gradient_accumulation_steps=8,
+            max_seq_len=args.max_seq_len,
+            lora_r=args.lora_r,
+            lora_alpha=args.lora_alpha,
+            save_steps=args.save_steps,
+            max_steps=2 if args.smoke_test else None,
+            max_samples=8 if args.smoke_test else None,
+            resume_from_checkpoint=args.resume_from_checkpoint,
+        )
+        sft_metrics = train_sft(sft_cfg)
 
-    print("[3/4] Running Gen-4.3 DPO preference alignment on dpo_gen4_3.jsonl...", flush=True)
-    dpo_dir = ROOT / "training_artifacts" / "qwen3-17b-gen4_3-dpo"
+    dpo_dir = ROOT / "training_artifacts" / ("smoke_gen4_4_dpo" if args.smoke_test else "qwen3-17b-gen4_3-dpo")
     dpo_metrics = train_dpo(DpoConfig(
-        base_model="Qwen/Qwen3-1.7B",
-        sft_adapter_dir=str(sft_dir / "adapter"),
-        preference_dataset_path=str(ROOT / "data" / "processed" / "dpo_gen4_3.jsonl"),
+        base_model=args.base_model,
+        sft_adapter_dir=str(adapter_out),
+        preference_dataset_path=str(dpo_jsonl),
         output_dir=str(dpo_dir),
-        epochs=3.0,
+        epochs=1.0 if args.smoke_test else 3.0,
         per_device_batch_size=1,
         gradient_accumulation_steps=4,
+        max_steps=2 if args.smoke_test else None,
     ))
-    print("DPO_METRICS:", json.dumps(dpo_metrics), flush=True)
 
     import torch
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-    print("[4/4] Running post-training 10-area benchmark on Gen-4.3 SFT+DPO adapter...", flush=True)
-    post_train = _benchmark_model(adapter_dir=str(dpo_dir))
-    print("POST_TRAIN:", json.dumps(post_train), flush=True)
-
+    post_train = _benchmark_model(args.base_model, adapter_dir=str(dpo_dir))
+    approval = evaluate_approval_gate(baseline, post_train)
     summary = {
+        "model_identity": identity,
+        "dataset_validation": dataset_val,
         "baseline": baseline,
         "sft": sft_metrics,
         "dpo": dpo_metrics,
         "post_train": post_train,
+        "approval": approval,
     }
-    out_file = ROOT / "training_artifacts" / "evaluation_report_gen4_3.json"
-    out_file.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print(f"SAVED: {out_file}", flush=True)
+    out_json = ROOT / "training_artifacts" / ("evaluation_report_smoke.json" if args.smoke_test else "evaluation_report_gen4_3.json")
+    out_md = out_json.with_suffix(".md")
+    out_json.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    out_md.write_text(_render_markdown_report(summary), encoding="utf-8")
     return 0
 
 

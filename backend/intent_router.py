@@ -6,7 +6,7 @@ import re
 import time
 from typing import Dict, Any, Optional, List, Tuple, Callable
 from backend.llm import (
-    query_llm, query_llm_with_continuation, query_llm_stream, any_provider_configured, set_llm_budget, clear_llm_budget, DEFAULT_REQUEST_BUDGET,
+    query_llm, query_llm_with_continuation, query_llm_stream, any_provider_configured, set_llm_budget, clear_llm_budget, DEFAULT_REQUEST_BUDGET, StreamInterruptedError,
 )
 from backend.calculator import try_evaluate
 from database.store import store
@@ -1923,6 +1923,8 @@ def _general_answer(message: str, topic: Optional[str], history_ctx: str = "", o
     if on_token is not None:
         try:
             streamed = query_llm_stream(prompt, GENERAL_ASSISTANT_SYSTEM_PROMPT, on_token=on_token, timeout=25, task_type="explanation")
+        except StreamInterruptedError:
+            raise
         except Exception:
             streamed = None
         if streamed and streamed.strip():
@@ -2541,6 +2543,8 @@ def _handle_intent_message_impl(
         if any_provider_configured():
             try:
                 answer = query_llm(prompt, GENERAL_ASSISTANT_SYSTEM_PROMPT, on_token=token_callback, timeout=25)
+            except StreamInterruptedError:
+                raise
             except Exception as llm_err:
                 print(f"[ENTITY LLM ERROR]: {llm_err}")
 
