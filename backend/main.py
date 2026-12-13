@@ -1186,13 +1186,38 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
         if city:
             try:
                 weather_result = weather_forecast(city)
-                res = {"intent": "WEATHER", "response": format_weather(weather_result),
-                       "sources": [{"title": "Open-Meteo", "url": "https://open-meteo.com/", "domain": "open-meteo.com"}],
-                       "verification": {"available": True, "failed": False},
-                       "statusText": f"Checking the weather for {weather_result.get('city', city)}"}
+                w_state = weather_result.get("state") or ("verified" if weather_result.get("status") == "ok" else "no_data")
+                is_verified = w_state == "verified"
+                res = {
+                    "intent": "WEATHER",
+                    "response": format_weather(weather_result),
+                    "sources": (
+                        [{"title": "Open-Meteo", "url": "https://open-meteo.com/", "domain": "open-meteo.com"}]
+                        if is_verified
+                        else []
+                    ),
+                    "verification": {
+                        "available": is_verified,
+                        "failed": not is_verified,
+                        "state": w_state,
+                    },
+                    "weatherState": w_state,
+                    "statusText": (
+                        f"Checking the weather for {weather_result.get('city', city)}"
+                        if is_verified
+                        else f"Weather data unavailable ({w_state})"
+                    ),
+                }
             except Exception as weather_err:
                 print(f"[WEATHER TOOL WARNING] {type(weather_err).__name__}")
-                res = {"intent": "WEATHER", "response": "I couldn't retrieve live weather right now. Please try again.", "sources": [], "verification": {"available": False, "failed": True}, "statusText": "Weather lookup unavailable"}
+                res = {
+                    "intent": "WEATHER",
+                    "response": "I couldn't retrieve live weather right now. Please try again.",
+                    "sources": [],
+                    "verification": {"available": False, "failed": True, "state": "provider_error"},
+                    "weatherState": "provider_error",
+                    "statusText": "Weather lookup unavailable",
+                }
         else:
             res = {"intent": "WEATHER", "response": "Which city should I check the weather for?", "sources": [], "verification": {"available": False, "failed": False}, "statusText": "A city is needed for weather"}
     else:

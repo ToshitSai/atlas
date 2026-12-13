@@ -1,0 +1,18 @@
+{
+  "config_version": "1.0.0",
+  "provider_family": "qwen",
+  "base_model_id": "Qwen/Qwen3-1.7B",
+  "api_model_alias": "qwen3-1.7b-gen4",
+  "tokenizer_source": "Qwen/Qwen3-1.7B",
+  "adapter_id": "qwen3-17b-gen4_3-sft",
+  "adapter_path": "training_artifacts/qwen3-17b-gen4_3-sft/adapter",
+  "quantization": {
+    "load_in_4bit": true,
+    "bnb_4bit_quant_type": "nf4",
+    "bnb_4bit_use_double_quant": true
+  },
+  "max_input_tokens": 2048,
+  "max_output_tokens": 512,
+  "status": "candidate",
+  "notes": "Canonical Atlas Qwen3-1.7B identity. Adapter remains candidate until full multi-area and safety evaluation criteria pass."
+}
