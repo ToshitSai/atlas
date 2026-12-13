@@ -2295,6 +2295,32 @@ def _handle_intent_message_impl(
     # where the datetime check doesn't catch it but the LLM would still misroute.
     is_utility = _is_datetime_query(msg_clean) or _is_currency_query(msg_clean)
 
+    if not user_has_docs and not (attachments and len(attachments) > 0) and not is_utility:
+        att_match = re.search(
+            r"\b(?:the\s+attached|this\s+attached|my\s+attached|the\s+uploaded|my\s+uploaded|attached|uploaded)\s+"
+            r"(pdf|image|photo|screenshot|picture|docx?|document|file|csv|spreadsheet|xlsx?|txt|json|markdown)\b",
+            message or "",
+            re.I,
+        )
+        if att_match:
+            kind = att_match.group(1).lower()
+            if kind == "pdf":
+                prompt_msg = "Please upload the PDF you want me to summarize, and I'll analyze it for you."
+            elif kind in ("image", "photo", "screenshot", "picture"):
+                prompt_msg = "Please upload the image you want me to analyze, and I'll examine it for you."
+            else:
+                prompt_msg = f"Please upload the {kind} file you want me to analyze, and I'll help you with it."
+            store.update_session(sid, {"last_assistant_message": prompt_msg})
+            return {
+                "response": prompt_msg,
+                "intent": "DOCUMENT_QA",
+                "taskType": "document",
+                "sources": [],
+                "verification": {"available": False, "failed": False},
+                "missingAttachment": True,
+                "session_id": sid,
+            }
+
     if (user_has_docs or (attachments and len(attachments) > 0)) and not is_utility:
         msg_clean_nopunct = re.sub(r'[^\w\s]', '', msg_clean).strip()
         is_greeting = msg_clean_nopunct in {"hi", "hello", "hey", "how are you", "who are you", "good morning", "good evening", "good afternoon"}

@@ -26,7 +26,10 @@ training_artifacts/
 *.db
 *.sqlite*
 database/research_store.json
-models/
+models/*
+!models/atlas-qwen/
+models/atlas-qwen/*
+!models/atlas-qwen/manifest.json
 hf_cache/
 .vercel_python_packages/
 data/storage/
