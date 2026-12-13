@@ -66,16 +66,17 @@ def _locations_match(requested: str, returned: str) -> bool:
     return req_norm == ret_norm or req_norm in ret_norm or ret_norm in req_norm
 
 
-def _is_stale_current(timestamp_str: Any) -> bool:
+def _is_stale_current(timestamp_str: Any, utc_offset_seconds: Any = None) -> bool:
     if not isinstance(timestamp_str, str) or not timestamp_str.strip():
         return False
     raw = timestamp_str.strip().replace("Z", "+00:00")
     try:
         dt = datetime.fromisoformat(raw)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            offset = int(utc_offset_seconds) if _is_number(utc_offset_seconds) else 0
+            dt = dt.replace(tzinfo=timezone(timedelta(seconds=offset)))
         now = datetime.now(timezone.utc)
-        return (now - dt) > timedelta(hours=_STALE_CURRENT_HOURS)
+        return (now - dt.astimezone(timezone.utc)) > timedelta(hours=_STALE_CURRENT_HOURS)
     except Exception:
         return False
 
@@ -143,7 +144,7 @@ def forecast(city: str) -> Dict[str, Any]:
     if not has_current_temp and not has_daily_temp:
         return {"status": "no_data", "state": "no_data", "city": resolved_name or city}
 
-    if _is_stale_current(current.get("time")):
+    if _is_stale_current(current.get("time"), data.get("utc_offset_seconds")):
         return {
             "status": "stale_data",
             "state": "stale_data",
