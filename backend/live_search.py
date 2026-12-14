@@ -216,15 +216,98 @@ class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+import http.client
+import socket
+import ssl
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """HTTP connection pinned to a pre-validated IP to prevent DNS rebinding (SEC2-018)."""
+
+    def __init__(self, host, port=None, pinned_ip=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
+        super().__init__(host, port=port, timeout=timeout, source_address=source_address)
+        self._pinned_ip = pinned_ip
+
+    def connect(self):
+        target = self._pinned_ip or self.host
+        self.sock = self._create_connection((target, self.port), self.timeout, self.source_address)
+        if self._tunnel_host:
+            self._tunnel()
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS connection pinned to a pre-validated IP while preserving TLS SNI & cert check."""
+
+    def __init__(self, host, port=None, pinned_ip=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None, context=None):
+        super().__init__(host, port=port, timeout=timeout, source_address=source_address, context=context)
+        self._pinned_ip = pinned_ip
+
+    def connect(self):
+        target = self._pinned_ip or self.host
+        raw_sock = self._create_connection((target, self.port), self.timeout, self.source_address)
+        server_hostname = self._tunnel_host if self._tunnel_host else self.host
+        if self._tunnel_host:
+            self.sock = raw_sock
+            self._tunnel()
+        self.sock = self._context.wrap_socket(raw_sock, server_hostname=server_hostname)
+
+
+def _make_pinned_handlers(host_to_ip: Dict[str, str]):
+    """Build urllib HTTP/HTTPS handlers that connect only to validated IPs per host."""
+
+    class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            def _factory(host, **kwargs):
+                h_only = host.split(":", 1)[0].strip("[]").lower()
+                return _PinnedHTTPConnection(host, pinned_ip=host_to_ip.get(h_only), **kwargs)
+            return self.do_open(_factory, req)
+
+    class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            ssl_ctx = ssl.create_default_context()
+            def _factory(host, **kwargs):
+                h_only = host.split(":", 1)[0].strip("[]").lower()
+                kwargs.setdefault("context", ssl_ctx)
+                return _PinnedHTTPSConnection(host, pinned_ip=host_to_ip.get(h_only), **kwargs)
+            return self.do_open(_factory, req, context=ssl_ctx)
+
+    return _PinnedHTTPHandler(), _PinnedHTTPSHandler()
+
+
+class _PinnedSafeRedirectHandler(SafeRedirectHandler):
+    """Redirect handler that re-validates SSRF rules and pins each hop's resolved IP."""
+
+    def __init__(self, host_to_ip: Dict[str, str], max_redirects: int = _MAX_REDIRECTS):
+        super().__init__(max_redirects=max_redirects)
+        self._host_to_ip = host_to_ip
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self.redirect_count += 1
+        if self.redirect_count > self.max_redirects:
+            raise urllib.error.HTTPError(newurl, 310, "Too many redirects", headers, fp)
+
+        safe, reason_or_host, hop_ip, _ = validate_and_resolve_url(newurl)
+        if not safe:
+            raise urllib.error.HTTPError(
+                newurl, 403, f"Redirect target rejected by SSRF guard: {reason_or_host}", headers, fp
+            )
+        if reason_or_host and hop_ip:
+            self._host_to_ip[reason_or_host.lower()] = hop_ip
+        return urllib.request.HTTPRedirectHandler.redirect_request(self, req, fp, code, msg, headers, newurl)
+
+
 def fetch_webpage_content(url: str, max_chars: int = 3500) -> Optional[Dict[str, Any]]:
-    """Safely fetch and clean article text from a webpage with strict SSRF & size limits."""
+    """Safely fetch and clean article text from a webpage with strict SSRF, DNS-pinning & size limits."""
     safe, host, resolved_ip, port = validate_and_resolve_url(url)
     if not safe:
         return None
 
     try:
-        # Build opener with custom redirect validation
-        opener = urllib.request.build_opener(SafeRedirectHandler(_MAX_REDIRECTS))
+        host_to_ip: Dict[str, str] = {}
+        if host and resolved_ip:
+            host_to_ip[host.lower()] = resolved_ip
+        http_h, https_h = _make_pinned_handlers(host_to_ip)
+        opener = urllib.request.build_opener(http_h, https_h, _PinnedSafeRedirectHandler(host_to_ip, _MAX_REDIRECTS))
 
         req = urllib.request.Request(
             url,

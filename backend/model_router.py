@@ -780,8 +780,10 @@ def route(request_id: str, message: str,
                 decision.requested_provider = "local"
                 if local_configured:
                     order = ["local"] + ([p for p in order if p != "local"] if allow_fallback else [])
-                elif not allow_fallback:
-                    order = []
+                else:
+                    decision.reason = "Local Qwen endpoint is not configured (LOCAL_LLM_BASE_URL is unset)."
+                    if not allow_fallback:
+                        order = []
             elif any(k in norm for k in ("atlas large", "claude", "anthropic")):
                 decision.requested_provider = "anthropic"
                 large_order = [p for p in ["anthropic", "gemini", "openai", "mistral"] if p in order]
@@ -807,10 +809,14 @@ def route(request_id: str, message: str,
                 if matched_p:
                     decision.requested_provider = matched_p
                     order = [matched_p] + [p for p in order if p != matched_p]
+                else:
+                    decision.reason = f"Requested model alias '{preferred_model.strip()}' was not recognized; using automatic routing."
         else:
             decision.requested_provider = policy_default
             if policy_default == "local" and local_configured:
                 order = ["local"] + ([p for p in order if p != "local"] if allow_fallback else [])
+            elif policy_default == "local" and not local_configured:
+                decision.reason = "Local Qwen endpoint is not configured (LOCAL_LLM_BASE_URL is unset)."
             elif policy_default in order and policy_default != "auto":
                 order = [policy_default] + [p for p in order if p != policy_default]
 
@@ -885,11 +891,24 @@ def finalize(request_id: str, decision: RoutingDecision) -> Dict[str, Any]:
     succeeded = next((o.get("provider") for o in outcomes if o.get("ok")), None)
     failed_notes = [o.get("note") for o in outcomes if not o.get("ok") and o.get("note")]
     expected_provider = decision.requested_provider or decision.provider
+    expected_model = model_id_for(expected_provider) if expected_provider else None
     fallback_attempted = len(outcomes) > 1 or any(o.get("provider") != expected_provider for o in outcomes)
     fallback_used = bool(succeeded and expected_provider and succeeded != expected_provider)
     actual_provider = succeeded or decision.provider
     actual_model = model_id_for(actual_provider) if actual_provider != decision.provider else decision.model
-    failure_category = failed_notes[-1] if (failed_notes and not succeeded) else None
+    failure_category = failed_notes[-1] if failed_notes else None
+    fallback_reason = None
+    if fallback_used:
+        if failed_notes:
+            primary_fail = next(
+                (o.get("note") for o in outcomes if not o.get("ok") and o.get("provider") == expected_provider and o.get("note")),
+                failed_notes[0],
+            )
+            fallback_reason = f"Primary provider '{expected_provider}' failed ({primary_fail})."
+        elif decision.reason:
+            fallback_reason = decision.reason
+        else:
+            fallback_reason = f"Primary provider '{expected_provider}' was unavailable."
     latency_ms = round((time.monotonic() - decision.started_at) * 1000, 2)
     _update_log(request_id or decision.request_id,
                 provider=actual_provider, model=actual_model,
@@ -906,10 +925,13 @@ def finalize(request_id: str, decision: RoutingDecision) -> Dict[str, Any]:
     summary = decision.to_safe_dict()
     summary["provider"] = actual_provider
     summary["model"] = actual_model
+    summary["primaryProvider"] = expected_provider
+    summary["primaryModel"] = expected_model
     summary["actualProvider"] = actual_provider
     summary["actualModelId"] = actual_model
     summary["fallbackAttempted"] = fallback_attempted
     summary["fallbackUsed"] = fallback_used
+    summary["fallbackReason"] = fallback_reason
     summary["failureCategory"] = failure_category
     summary["latencyMs"] = latency_ms
     return summary

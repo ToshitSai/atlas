@@ -296,6 +296,9 @@ def search_web(query: str, limit: int = 5) -> List[Dict[str, str]]:
     broad = re.sub(r"\b(?:official|announcement|announcements|please|name|all|cite|sources?)\b", " ", query, flags=re.I)
     broad = re.sub(r"\s+", " ", broad).strip()
     if broad and broad.lower() != query.lower(): variants.append(broad)
+    provider_errors = 0
+    provider_attempts = 0
+    last_error_name = None
     for name in provider_names:
       if _PROVIDER_COOLDOWN.get(name, 0) > now:
           continue
@@ -303,12 +306,15 @@ def search_web(query: str, limit: int = 5) -> List[Dict[str, str]]:
         provider = globals().get(f"_search_{name}")
         if provider is None:
             continue
+        provider_attempts += 1
         try:
             results = provider(active_query, limit) or []
             _LAST_SEARCH_STATUS.update({"provider": name, "status": "ok" if results else "empty", "query": active_query, "error": None, "results": len(results)})
         except Exception as exc:
-            _LAST_SEARCH_STATUS.update({"provider": name, "status": "error", "query": active_query, "error": type(exc).__name__, "results": 0})
-            print(f"[WEB SEARCH WARNING] {name}: {type(exc).__name__}")
+            provider_errors += 1
+            last_error_name = type(exc).__name__
+            _LAST_SEARCH_STATUS.update({"provider": name, "status": "error", "query": active_query, "error": last_error_name, "results": 0})
+            print(f"[WEB SEARCH WARNING] {name}: {last_error_name}")
             if name == "serpapi" and any(token in str(exc).lower() for token in ("invalid", "quota", "exhaust", "401", "403", "429")):
                 _PROVIDER_COOLDOWN[name] = time.time() + 600
             results = []
@@ -323,4 +329,12 @@ def search_web(query: str, limit: int = 5) -> List[Dict[str, str]]:
         ]
         if results:
             return results[:limit]
+    if provider_attempts == 0 or provider_errors == provider_attempts:
+        _LAST_SEARCH_STATUS.update({
+            "provider": None,
+            "status": "unavailable",
+            "query": query,
+            "error": last_error_name or "no_provider_available",
+            "results": 0,
+        })
     return []
