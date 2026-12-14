@@ -88,20 +88,19 @@ def chunk_pages(pages: List[Dict[str, Any]], size: int = 2400, overlap: int = 40
 
 
 def blob_upload(name: str, content: bytes) -> str:
-    token = os.environ.get("BLOB_READ_WRITE_TOKEN", "").strip()
-    if not token:
-        raise RuntimeError("Vercel Blob is not configured (BLOB_READ_WRITE_TOKEN is missing).")
+    """Delegate uploads to the canonical FileStore (private, fail-closed in deployed envs).
+
+    Never reads BLOB_READ_WRITE_TOKEN directly or bypasses FileStore isolation.
+    """
+    from database.file_store import get_file_store
+
     key = f"atlas/{hashlib.sha256(content).hexdigest()}-{safe_filename(name)}"
-    req = urllib.request.Request(
-        "https://blob.vercel-storage.com/" + urllib.parse.quote(key),
-        data=content, method="PUT",
-        headers={"Authorization": f"Bearer {token}", "x-content-type": "application/octet-stream"},
+    storage_key, _size, _digest = get_file_store().put(
+        key,
+        content,
+        content_type="application/octet-stream",
     )
-    try:
-        with urllib.request.urlopen(req, timeout=20) as response:
-            return response.headers.get("x-vercel-blob-url") or key
-    except Exception as exc:
-        raise RuntimeError("Private file storage upload failed.") from exc
+    return storage_key
 
 
 def embed_texts(texts: List[str]) -> tuple[str, List[List[float]]]:
