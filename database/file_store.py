@@ -30,8 +30,8 @@ def _is_production_env(config: dict) -> bool:
     if config.get("production") is False:
         return False
     return (
-        os.environ.get("VERCEL_ENV", "").strip().lower() == "production"
-        or os.environ.get("ATLAS_ENV", "").strip().lower() == "production"
+        os.environ.get("VERCEL_ENV", "").strip().lower() in ("production", "preview")
+        or os.environ.get("ATLAS_ENV", "").strip().lower() in ("production", "preview")
     )
 
 
@@ -64,7 +64,12 @@ class FileStore:
             self._blob_token = private_token
             self.backend_kind = "vercel_blob"
             self.access = "private"
-            store_id = (config.get("private_store_id") or os.environ.get("PRIVATE_STORE_ID") or "store_IwpyWGiUGAmA6dgS").strip()
+            store_id = (config.get("private_store_id") or os.environ.get("PRIVATE_STORE_ID") or "").strip()
+            if not store_id:
+                raise StorageDurabilityError(
+                    "PRIVATE_STORE_ID is required when PRIVATE_READ_WRITE_TOKEN is configured; "
+                    "refusing to fall back to a hardcoded store ID."
+                )
             self._store_id = store_id
             subdomain = store_id.replace("store_", "").lower()
             self._base_host = f"{subdomain}.private.blob.vercel-storage.com"

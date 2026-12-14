@@ -71,13 +71,13 @@ def resolve_session_signing_secret(env: Optional[Mapping[str, str]] = None) -> b
             raise RuntimeError("SESSION_SIGNING_SECRET must contain at least 32 bytes.")
         return encoded
 
-    is_prod = (
-        (src.get("VERCEL_ENV") or "").strip().lower() == "production"
-        or (src.get("ATLAS_ENV") or "").strip().lower() == "production"
+    is_deployed = (
+        (src.get("VERCEL_ENV") or "").strip().lower() in ("production", "preview")
+        or (src.get("ATLAS_ENV") or "").strip().lower() in ("production", "preview")
     )
-    if is_prod:
+    if is_deployed:
         raise RuntimeError(
-            "SESSION_SIGNING_SECRET (>= 32 bytes) is required in production. "
+            "SESSION_SIGNING_SECRET (>= 32 bytes) is required in production and preview. "
             "Refusing to derive a signing secret from DATABASE_URL, API keys, or random bytes."
         )
     # Explicit development-only ephemeral key (never used in production)
