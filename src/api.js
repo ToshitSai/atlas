@@ -188,9 +188,15 @@ export async function updateDisplayName(displayName) {
 
 export async function fetchGoogleAuthConfig() {
   try {
-    return await safeFetchJson(`${API_BASE}/auth/google/config`);
-  } catch {
-    return { enabled: false, tokenSignInEnabled: false, clientId: null };
+    return await safeFetchJson(`${API_BASE}/auth/google/config`, { cache: 'no-store' });
+  } catch (err) {
+    return {
+      enabled: false,
+      tokenSignInEnabled: false,
+      clientId: null,
+      unavailable: true,
+      error: err?.message || 'Unable to verify Google Sign-In status right now.',
+    };
   }
 }
 
@@ -221,11 +227,21 @@ export async function createResearchProject(formData) {
   });
 }
 
+export function getClientTimezone() {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return tz && typeof tz === 'string' ? tz : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function sendChatMessage(message, projectId = null, conversationId = null, pendingAction = null, lastTopic = null, correlation = {}, conversationHistory = []) {
+  const timezone = correlation.timezone ?? getClientTimezone();
   return safeFetchJson(`${API_BASE}/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message, projectId, conversationId, pendingAction, lastTopic, conversationHistory, ...correlation })
+    body: JSON.stringify({ message, projectId, conversationId, pendingAction, lastTopic, conversationHistory, ...(timezone ? { timezone } : {}), ...correlation })
   });
 }
 
@@ -302,17 +318,22 @@ async function streamChat(body, { onActivity = () => {}, onToken = () => {}, sig
     }
     else if (kind === 'error') throw new Error(data.error || 'Stream failed');
   };
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
-    const frames = buffer.split('\n\n'); buffer = frames.pop() || '';
-    frames.forEach(consumeFrame);
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+      const frames = buffer.split('\n\n'); buffer = frames.pop() || '';
+      frames.forEach(consumeFrame);
+    }
+    // A proxy/serverless runtime can close immediately after the final event;
+    // consume a valid unterminated final frame instead of reporting a false error.
+    buffer += decoder.decode().replace(/\r\n/g, '\n');
+    if (buffer.trim()) consumeFrame(buffer);
+  } finally {
+    try { await reader.cancel(); } catch { /* already closed */ }
+    try { reader.releaseLock(); } catch { /* already released */ }
   }
-  // A proxy/serverless runtime can close immediately after the final event;
-  // consume a valid unterminated final frame instead of reporting a false error.
-  buffer += decoder.decode().replace(/\r\n/g, '\n');
-  if (buffer.trim()) consumeFrame(buffer);
   if (!finalResult) {
     if (reconstructed && reconstructed.trim()) {
       finalResult = {
@@ -346,8 +367,9 @@ async function streamChat(body, { onActivity = () => {}, onToken = () => {}, sig
 }
 
 export async function sendDeepResearchStream(message, projectId = null, conversationId = null, pendingAction = null, lastTopic = null, correlation = {}, conversationHistory = [], onActivity = () => {}, onToken = () => {}, signal = undefined, attachments = []) {
+  const timezone = correlation.timezone ?? getClientTimezone();
   return streamChat(
-    { message, projectId, conversationId, pendingAction, lastTopic, conversationHistory, attachments, ...correlation },
+    { message, projectId, conversationId, pendingAction, lastTopic, conversationHistory, attachments, ...(timezone ? { timezone } : {}), ...correlation },
     { onActivity, onToken, signal }
   );
 }
@@ -355,8 +377,9 @@ export async function sendDeepResearchStream(message, projectId = null, conversa
 // Normal-answer path over SSE so answer text renders token-by-token. The final
 // frame still carries the authoritative, post-processed response for reconcile.
 export async function sendChatStream(message, projectId = null, conversationId = null, { onToken = () => {}, onActivity = () => {}, conversationHistory = [], correlation = {}, signal, variation = false, previousAnswer = '', model = null, searchMode = 'auto', ragMode = 'auto', mode = 'auto', deepResearch = false, attachments = [] } = {}) {
+  const timezone = correlation.timezone ?? getClientTimezone();
   return streamChat(
-    { message, projectId, conversationId, pendingAction: null, lastTopic: null, conversationHistory, variation, previousAnswer, model, searchMode, ragMode, mode, deepResearch, attachments, ...correlation },
+    { message, projectId, conversationId, pendingAction: null, lastTopic: null, conversationHistory, variation, previousAnswer, model, searchMode, ragMode, mode, deepResearch, attachments, ...(timezone ? { timezone } : {}), ...correlation },
     { onActivity, onToken, signal }
   );
 }

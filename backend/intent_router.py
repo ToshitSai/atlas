@@ -4,7 +4,11 @@ import json
 import operator
 import re
 import time
+from contextvars import ContextVar
 from typing import Dict, Any, Optional, List, Tuple, Callable
+
+# Per-request flag tracking whether classify_intent fell back to the LLM (SEC2-007).
+_LAST_FALLBACK_ATTEMPTED: ContextVar[bool] = ContextVar("last_fallback_attempted", default=False)
 from backend.llm import (
     query_llm, query_llm_with_continuation, query_llm_stream, any_provider_configured, set_llm_budget, clear_llm_budget, DEFAULT_REQUEST_BUDGET, StreamInterruptedError,
 )
@@ -1090,9 +1094,8 @@ def classify_intent(
         return {"normal": "EXPLANATION", "web_search": "WEB_SEARCH",
                 "deep_research": "DEEP_RESEARCH"}[corpus_mode]
 
-    # Reset per-call: the flag records whether THIS call reached the LLM fallback,
-    # so it must never leak in from a previous message.
-    classify_intent._last_fallback_attempted = False
+    # Reset per-call in a ContextVar so concurrent requests cannot race (SEC2-007).
+    _LAST_FALLBACK_ATTEMPTED.set(False)
 
     sess = get_session(session_id)
     last_topic = payload_last_topic or sess.get("last_topic")
@@ -1437,9 +1440,8 @@ def classify_intent(
                     return cat
     except Exception:
         pass
-    # Remember that the fallback LLM was attempted (and produced nothing) so the
-    # answer path does not spend more budget re-deriving the same classification.
-    classify_intent._last_fallback_attempted = True
+    # Remember in this request's ContextVar that the fallback LLM was attempted.
+    _LAST_FALLBACK_ATTEMPTED.set(True)
 
     # 13. Default to the general assistant rather than a greeting, so substantive
     #     messages get a real answer (or an honest "I'm not sure") instead of
@@ -2040,15 +2042,68 @@ _TIMEZONE_MAP: list[tuple[re.Pattern, str, str]] = [
 ]
 
 
+_COMMON_TZ_LABELS: Dict[str, str] = {
+    "Asia/Kolkata": "India (IST)",
+    "Asia/Calcutta": "India (IST)",
+    "UTC": "UTC",
+    "Etc/UTC": "UTC",
+    "America/New_York": "New York",
+    "America/Los_Angeles": "Los Angeles",
+    "America/Chicago": "Chicago",
+    "Europe/London": "London",
+    "Europe/Paris": "Paris",
+    "Europe/Berlin": "Berlin",
+    "Asia/Tokyo": "Tokyo",
+    "Asia/Singapore": "Singapore",
+    "Asia/Dubai": "Dubai",
+    "Asia/Hong_Kong": "Hong Kong",
+    "Australia/Sydney": "Sydney",
+}
+
+
+def _validate_iana_timezone(tz_name: Optional[str]) -> Optional[str]:
+    """Return a validated IANA timezone string, or None if missing/invalid."""
+    raw = str(tz_name or "").strip()
+    if not raw or len(raw) > 64:
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        ZoneInfo(raw)
+        return raw
+    except Exception:
+        return None
+
+
+def _friendly_tz_label(iana: str) -> str:
+    if iana in _COMMON_TZ_LABELS:
+        return _COMMON_TZ_LABELS[iana]
+    if "/" in iana:
+        return iana.rsplit("/", 1)[-1].replace("_", " ")
+    return iana
+
+
+def resolve_effective_timezone(message: str, user_timezone: Optional[str] = None) -> tuple[str, str, str]:
+    """Resolve timezone priority: explicit message > user/browser IANA tz > UTC fallback.
+
+    Returns (iana_zone, label, source) where source is one of:
+    'message', 'user_timezone', 'fallback_utc'.
+    """
+    for pattern, iana, label in _TIMEZONE_MAP:
+        if pattern.search(message or ""):
+            return iana, label, "message"
+    validated = _validate_iana_timezone(user_timezone)
+    if validated:
+        return validated, _friendly_tz_label(validated), "user_timezone"
+    return "UTC", "UTC", "fallback_utc"
+
+
 def _extract_timezone(message: str) -> tuple[str, str]:
     """
     Extract the best-matching IANA timezone and display label from a message.
     Returns (iana_zone, label).  Falls back to UTC.
     """
-    for pattern, iana, label in _TIMEZONE_MAP:
-        if pattern.search(message):
-            return iana, label
-    return "UTC", "UTC"
+    iana, label, _ = resolve_effective_timezone(message, user_timezone=None)
+    return iana, label
 
 
 _HISTORICAL_DATE_GUARD_RE = re.compile(
@@ -2080,6 +2135,7 @@ def handle_intent_message(
     owner_session: Optional[str] = None,
     conversation_id: Optional[str] = None,
     attachments: Optional[List[Any]] = None,
+    user_timezone: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Handles conversational user messages with context awareness, pronoun
@@ -2115,7 +2171,8 @@ def handle_intent_message(
                                                  payload_pending_action, payload_last_topic,
                                                  conversation_history, activity_callback,
                                                  token_callback, cancel_check, variation_instruction,
-                                                 owner_session=owner_session, attachments=attachments)
+                                                 owner_session=owner_session, attachments=attachments,
+                                                 user_timezone=user_timezone)
         # The API preserves its existing response shape and adds an optional,
         # compact execution record. It intentionally contains no hidden
         # reasoning or provider credentials.
@@ -2143,6 +2200,7 @@ def _handle_intent_message_impl(
     variation_instruction: str = "",
     owner_session: Optional[str] = None,
     attachments: Optional[List[Any]] = None,
+    user_timezone: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Original request-handling body, wrapped by handle_intent_message()."""
     sid = session_id or "default-session"
@@ -2189,7 +2247,7 @@ def _handle_intent_message_impl(
         except ImportError:
             ZoneInfo = None  # Python < 3.9 fallback
 
-        iana_zone, tz_label = _extract_timezone(message)
+        iana_zone, tz_label, tz_source = resolve_effective_timezone(message, user_timezone=user_timezone)
 
         try:
             if ZoneInfo is not None:
@@ -2221,18 +2279,27 @@ def _handle_intent_message_impl(
                 tz_display = f"{tz_label} ({tz_abbr}, {utc_offset_fmt})"
             else:
                 tz_display = f"{tz_label} ({utc_offset_fmt})"
-            resp_text = (
-                f"It's currently {time_str} in {tz_display}, "
-                f"{date_str}."
-            )
+            if tz_source == "fallback_utc":
+                resp_text = (
+                    f"It's currently {time_str} in {tz_display}, {date_str}. "
+                    f"(Local timezone was not provided, so UTC is shown.)"
+                )
+            else:
+                resp_text = (
+                    f"It's currently {time_str} in {tz_display}, "
+                    f"{date_str}."
+                )
         except Exception as _tz_err:
             # Absolute fallback: UTC with cross-platform formatting
             now = _dt.datetime.now(_dt.timezone.utc)
             hour12 = now.hour % 12 or 12
             am_pm = "AM" if now.hour < 12 else "PM"
+            tz_source = "fallback_utc"
+            iana_zone = "UTC"
             resp_text = (
                 f"It's currently {hour12}:{now.strftime('%M')} {am_pm} UTC, "
-                f"{now.strftime('%A, %B')} {now.day}, {now.year}."
+                f"{now.strftime('%A, %B')} {now.day}, {now.year}. "
+                f"(Unable to apply the requested timezone, so UTC is shown.)"
             )
             print(f"[CLOCK] Timezone conversion error for {iana_zone!r}: {_tz_err}")
 
@@ -2245,6 +2312,8 @@ def _handle_intent_message_impl(
             "activityTier": "none",
             "response": resp_text,
             "sources": [],
+            "timezone": iana_zone,
+            "timezoneSource": tz_source,
             "action": "NONE",
             "projectId": active_project_id,
             "pendingAction": None,
@@ -2378,8 +2447,8 @@ def _handle_intent_message_impl(
     # The classification fallback already spent LLM budget without a match;
     # remember that so the answer path below does not burn the remaining
     # budget re-deriving the same thing and must go straight to the fallback.
-    if intent == "EXPLANATION" and getattr(classify_intent, "_last_fallback_attempted", False):
-        classify_intent._last_fallback_attempted = False
+    if intent == "EXPLANATION" and _LAST_FALLBACK_ATTEMPTED.get():
+        _LAST_FALLBACK_ATTEMPTED.set(False)
         sess = get_session(sid)
         store.update_session(sid, {"last_assistant_message": None})
         return {
@@ -3072,6 +3141,9 @@ def _handle_intent_message_impl(
                 try:
                     resp_text = query_llm(message, synth_prompt, on_token=token_callback, timeout=25)
                 except Exception as exc:
+                    from backend.llm import StreamInterruptedError
+                    if isinstance(exc, StreamInterruptedError):
+                        raise
                     print(f"[WEB SEARCH LLM ERROR] {exc}")
 
             if resp_text and formatted_sources and "Source:" not in resp_text and "Sources:" not in resp_text and "[1]" in resp_text:
@@ -3510,6 +3582,9 @@ def _handle_intent_message_impl(
                         try:
                             resp_text = query_llm(message, resume_prompt, on_token=token_callback, timeout=25)
                         except Exception as exc:
+                            from backend.llm import StreamInterruptedError
+                            if isinstance(exc, StreamInterruptedError):
+                                raise
                             print(f"[RAG RESUME LLM ERROR] {exc}")
 
                     if not resp_text:
@@ -3536,6 +3611,9 @@ def _handle_intent_message_impl(
                                 resp_text = re.sub(r"\bdoesn't\b", "does not", resp_text, flags=re.IGNORECASE)
                                 resp_text = re.sub(r"\bdon't\b", "do not", resp_text, flags=re.IGNORECASE)
                         except Exception as exc:
+                            from backend.llm import StreamInterruptedError
+                            if isinstance(exc, StreamInterruptedError):
+                                raise
                             print(f"[RAG LLM ERROR] {exc}")
 
                     if not resp_text:
@@ -3863,7 +3941,10 @@ def _handle_intent_message_impl(
         if any_provider_configured():
             try:
                 llm_greeting = query_llm(message, greeting_system, on_token=token_callback, timeout=12)
-            except Exception:
+            except Exception as exc:
+                from backend.llm import StreamInterruptedError
+                if isinstance(exc, StreamInterruptedError):
+                    raise
                 llm_greeting = None
         if llm_greeting and str(llm_greeting).strip():
             content = str(llm_greeting).strip()

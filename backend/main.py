@@ -961,6 +961,8 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
         saved_settings = {}
     llm_mod.set_selected_provider(saved_settings.get("llmProvider", ""))
     llm_mod.begin_engine_trace()
+    user_timezone = (str(saved_settings.get("timezone") or "").strip() or str(payload.get("timezone") or "").strip() or None)
+    explicit_search_mode = str(payload.get("searchMode") or "auto").strip().lower()
 
     chat_files = payload.get("files") if isinstance(payload.get("files"), list) else None
     raw_attachments = payload.get("attachments") if isinstance(payload.get("attachments"), list) else []
@@ -1234,6 +1236,7 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
             variation_instruction=("Write a fresh formulation. Do not repeat the previous answer's wording or structure:\n" + str(payload.get("previousAnswer") or "")) if payload.get("variation") else "",
             owner_session=anon_id,
             attachments=chat_attachments,
+            user_timezone=user_timezone,
         )
         if decomposition.get("mixed"):
             res["taskDecomposition"] = decomposition
@@ -1263,16 +1266,38 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
     # every routed web lookup, replace that path with the real provider result.
     # GEN-3.3.12: Never overwrite deterministic clock utility answers (taskType == 'datetime').
     from backend.intent_router import _is_no_search_request
-    no_search_requested = _is_no_search_request(message)
+    no_search_requested = _is_no_search_request(message) or explicit_search_mode == "off"
+    explicit_web_search_requested = (
+        explicit_search_mode == "on"
+        or bool(re.search(
+            r"\b(?:search\s+the\s+(?:web|internet|online)|look\s+up\s+online|not\s+just\s+(?:my|the)\s+(?:uploaded\s+)?document|latest\s+.+\s+news)\b",
+            message,
+            re.IGNORECASE,
+        ))
+    )
     if no_search_requested:
         res["sources"] = []
         res["activityTier"] = "none"
         res["noSearch"] = True
         res["taskCategory"] = "LOCAL_ONLY"
-    if not no_search_requested and routing_decision.get("mode") == "web_search" and weather_result is None and not decomposition.get("mixed") and res.get("taskType") != "datetime" and not (res.get("intent") == "WEB_SEARCH" and res.get("sources")):
+    should_run_web_override = (
+        not no_search_requested
+        and (routing_decision.get("mode") == "web_search" or explicit_web_search_requested)
+        and weather_result is None
+        and not decomposition.get("mixed")
+        and res.get("taskType") != "datetime"
+        and not (
+            res.get("intent") == "WEB_SEARCH"
+            and res.get("sources")
+            and all(isinstance(s, dict) and s.get("url") for s in res.get("sources", []))
+        )
+    )
+    if should_run_web_override:
         current_activity_tier = "compact"
         try:
-            from backend.web_search import clean_snippet, search_web
+            from backend import web_search as web_search_mod
+            clean_snippet = web_search_mod.clean_snippet
+            search_web = web_search_mod.search_web
             web_query = re.sub(r"^do you know\s+", "", handler_message, flags=re.IGNORECASE).strip()
             if filtered_activity_callback:
                 filtered_activity_callback({
@@ -1284,17 +1309,19 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
                     "timestamp": int(time.time() * 1000),
                 })
             web_results = search_web(web_query, limit=5)
+            last_search_status = dict(getattr(web_search_mod, "_LAST_SEARCH_STATUS", {}) or {})
             if web_results:
                 if filtered_activity_callback:
                     filtered_activity_callback({
                         "id": f"{request_id or 'web'}-search",
                         "stage": "web_search",
                         "status": "completed",
-                        "label": f"Discovered {len(web_results)} source{'s' if len(web_results) != 1 else ''}",
-                        "detail": f"Sources from {', '.join(set(w.get('publisher') or w.get('source') for w in web_results[:3]))}",
+                        "label": f"Discovered {len(web_results)} web source{'s' if len(web_results) != 1 else ''}",
+                        "detail": f"Sources from {', '.join(set(str(w.get('publisher') or w.get('source') or 'Web') for w in web_results[:3]))}",
                         "timestamp": int(time.time() * 1000),
                     })
                 web_results = [{**item,
+                                "sourceType": "web",
                                 "tier": item.get("tier") or "general web",
                                 "relevance_score": item.get("relevance_score", 0.85)}
                                for item in web_results]
@@ -1343,18 +1370,48 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
                         lines.append(f"{clean_snippet(item.get('snippet') or '')}\n")
                     res["response"] = "\n".join(lines)
 
+                res["intent"] = "WEB_SEARCH"
                 res["sources"] = web_results
+                res["searchStatus"] = {
+                    "executed": True,
+                    "provider": last_search_status.get("provider"),
+                    "status": "ok",
+                    "resultCount": len(web_results),
+                }
                 res["verification"] = {"available": True, "failed": False}
             else:
-                res["response"] = (f"I couldn't find a reliable result for \"{web_query}\" right now. "
-                                    "Try a more specific name or URL.")
+                search_failed = last_search_status.get("status") in ("unavailable", "error")
+                if search_failed:
+                    res["response"] = (
+                        f"Live web search is currently unavailable for \"{web_query}\" "
+                        "(no search provider returned a response). I cannot verify current web information without live search results."
+                    )
+                    res["verification"] = {"available": False, "failed": True}
+                    res["searchStatus"] = {
+                        "executed": True,
+                        "provider": last_search_status.get("provider"),
+                        "status": "unavailable",
+                        "error": last_search_status.get("error"),
+                        "resultCount": 0,
+                    }
+                else:
+                    res["response"] = (f"I couldn't find a reliable result for \"{web_query}\" right now. "
+                                        "Try a more specific name or URL.")
+                    res["verification"] = {"available": True, "failed": False}
+                    res["searchStatus"] = {
+                        "executed": True,
+                        "provider": last_search_status.get("provider"),
+                        "status": "empty",
+                        "resultCount": 0,
+                    }
+                res["intent"] = "WEB_SEARCH"
                 res["sources"] = []
-                res["verification"] = {"available": True, "failed": False}
         except Exception as web_err:
             print(f"[ROUTED WEB SEARCH WARNING] {web_err}")
-            if not res.get("response"):
-                res["response"] = "Live web search failed for this request. Please try again."
-                res["sources"] = []
+            res["response"] = "Live web search failed for this request. Please try again."
+            res["sources"] = []
+            res["verification"] = {"available": False, "failed": True}
+            res["searchStatus"] = {"executed": True, "status": "error", "error": type(web_err).__name__, "resultCount": 0}
     res["researchRouting"] = routing_decision
     # Publicly auditable routing metadata.  This is metadata only; the
     # established handlers remain the source of truth for tool execution.
@@ -1367,8 +1424,14 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
         print(f"[MODEL ROUTER WARNING] finalize failed: {route_err}")
         res["modelRouting"] = routing.to_safe_dict()
     if res.get("modelRouting", {}).get("fallbackUsed"):
-        actual_model = res["modelRouting"].get("model") or res["modelRouting"].get("provider")
-        res["fallbackNotice"] = f"Response generated by fallback model ({actual_model}) as the primary selection was unavailable."
+        mr = res["modelRouting"]
+        actual_model = mr.get("model") or mr.get("provider")
+        primary_label = mr.get("primaryModel") or mr.get("primaryProvider") or "primary selection"
+        reason_detail = mr.get("fallbackReason")
+        if reason_detail:
+            res["fallbackNotice"] = f"Response generated by fallback model ({actual_model}) because {primary_label} was unavailable: {reason_detail}"
+        else:
+            res["fallbackNotice"] = f"Response generated by fallback model ({actual_model}) as the primary selection ({primary_label}) was unavailable."
 
     # Persisted activity = the REAL trace recorded during execution, merged
     # with any handler-produced events, deduplicated by event id. A request
@@ -1825,8 +1888,15 @@ async def chat_stream_endpoint(payload: dict, request: Request):
         return {"eventType": kind, "timestamp": event.get("timestamp") or int(time.time() * 1000), **event}
 
 
-    def run_chat():
+    def run_chat(loop: asyncio.AbstractEventLoop, async_queue: asyncio.Queue):
         from backend.llm import StreamInterruptedError
+
+        def _enqueue(item):
+            try:
+                loop.call_soon_threadsafe(async_queue.put_nowait, item)
+            except RuntimeError:
+                pass
+
         try:
             result_box["result"] = asyncio.run(
                 chat_endpoint(payload, request, activity_callback=publish, token_callback=publish_token,
@@ -1845,7 +1915,7 @@ async def chat_stream_endpoint(payload: dict, request: Request):
             # Never leak internals/stack traces to the browser. Log the real
             # error server-side and return a meaningful, safe message.
             logger.error("[CHAT STREAM ERROR] error_type=%s", type(exc).__name__)
-            exc_str = type(exc).__name__.lower()
+            exc_str = str(exc).lower()
             exc_name = type(exc).__name__.lower()
             if "timeout" in exc_str or "timed out" in exc_str or "timeout" in exc_name:
                 result_box["error"] = "The response took too long. Please retry."
@@ -1858,15 +1928,32 @@ async def chat_stream_endpoint(payload: dict, request: Request):
             else:
                 result_box["error"] = "Atlas encountered an error while generating a response. Please try again."
         finally:
-            event_queue.put(None)
+            try:
+                if getattr(store, "repo", None) is not None and hasattr(store.repo, "close"):
+                    store.repo.close()
+            except Exception:
+                pass
+            _enqueue(None)
 
     async def event_generator():
-        worker = threading.Thread(target=run_chat, daemon=True)
+        loop = asyncio.get_running_loop()
+        async_queue: asyncio.Queue = asyncio.Queue()
+
+        def _bridge_put(item):
+            try:
+                loop.call_soon_threadsafe(async_queue.put_nowait, item)
+            except RuntimeError:
+                pass
+
+        # Drain thread-safe event_queue calls directly onto asyncio.Queue without
+        # spawning abandonable `asyncio.to_thread(event_queue.get)` waiters (SEC2-003).
+        event_queue.put = _bridge_put  # type: ignore[method-assign]
+        worker = threading.Thread(target=run_chat, args=(loop, async_queue), daemon=True)
         worker.start()
         delivered_text = ""
         while True:
             try:
-                event = await asyncio.wait_for(asyncio.to_thread(event_queue.get), timeout=15)
+                event = await asyncio.wait_for(async_queue.get(), timeout=15)
             except asyncio.TimeoutError:
                 try:
                     if await request.is_disconnected():
