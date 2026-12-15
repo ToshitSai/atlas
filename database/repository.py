@@ -80,6 +80,10 @@ class Repository:
         if conn is not None:
             try:
                 conn.execute("SELECT 1")
+                # End the implicit read transaction started by SELECT 1 when
+                # autocommit=False so callers entering `with conn.transaction():`
+                # get a real outer COMMIT instead of a nested SAVEPOINT (SEC2-001).
+                conn.rollback()
                 return conn
             except Exception:
                 try:
@@ -326,10 +330,14 @@ class Repository:
             return row[0]
         user_id = str(uuid.uuid4())
         self._execute(
-            "INSERT INTO users (id, external_id, display_name) VALUES (%s, %s, %s)",
+            """INSERT INTO users (id, external_id, display_name)
+               VALUES (%s, %s, %s)
+               ON CONFLICT (external_id) DO NOTHING""",
             (user_id, external_id, display_name),
         )
-        return user_id
+        row2 = self._query_one(
+            "SELECT id FROM users WHERE external_id=%s", (external_id,))
+        return row2[0] if row2 else user_id
 
     # ------------------------------------------------------------------- jobs
     def enqueue_job(self, job_type: str, payload: Dict[str, Any],
