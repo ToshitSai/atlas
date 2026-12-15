@@ -34,7 +34,19 @@ def test_ssrf_comprehensive_ip_denylist():
     assert live_search.is_ip_blocked(ipaddress.ip_address("1.1.1.1")) is False
 
 
-def test_url_ssrf_validation_rejections():
+def test_url_ssrf_validation_rejections(monkeypatch):
+    # Deterministic DNS mock so unit tests pass offline without weakening SSRF logic.
+    import socket
+
+    def _fake_getaddrinfo(host, port, *args, **kwargs):
+        if host in ("en.wikipedia.org", "arxiv.org"):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 443))]
+        if host in ("localhost", "127.0.0.1"):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port or 80))]
+        raise socket.gaierror("offline unit test dns miss")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo)
+
     # Non-HTTP schemes
     assert live_search.is_safe_url("file:///etc/passwd") is False
     assert live_search.is_safe_url("ftp://ftp.example.com") is False
@@ -54,6 +66,17 @@ def test_url_ssrf_validation_rejections():
 
     # Legitimate external web URLs
     assert live_search.is_safe_url("https://en.wikipedia.org/wiki/Artificial_intelligence") is True
+    assert live_search.is_safe_url("https://arxiv.org/abs/2301.00001") is True
+
+
+def test_url_ssrf_live_dns_integration():
+    """Optional live DNS check (skips gracefully when offline/restricted)."""
+    import socket
+
+    try:
+        socket.getaddrinfo("arxiv.org", 443)
+    except OSError:
+        pytest.skip("Live DNS unavailable in restricted environment")
     assert live_search.is_safe_url("https://arxiv.org/abs/2301.00001") is True
 
 

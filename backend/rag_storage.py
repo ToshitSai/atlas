@@ -1048,7 +1048,7 @@ class PostgresRAGStorage:
             (document_id, owner_session)
         )
         if not row:
-            return self._fallback_sqlite.get_document(document_id, owner_session)
+            return None
         return {
             "id": str(row[0]),
             "title": row[1],
@@ -1084,7 +1084,7 @@ class PostgresRAGStorage:
             (owner_session,)
         )
         if not rows:
-            return self._fallback_sqlite.list_documents(owner_session)
+            return []
         return [
             {
                 "id": str(r[0]),
@@ -1107,9 +1107,10 @@ class PostgresRAGStorage:
                 cur = conn.execute("DELETE FROM document_metadata WHERE document_id = %s AND owner_session = %s", (document_id, owner_session))
                 if cur.rowcount > 0:
                     deleted = True
-                conn.execute("DELETE FROM documents WHERE id = %s", (document_id,))
-        except Exception:
-            pass
+                    conn.execute("DELETE FROM documents WHERE id = %s", (document_id,))
+        except Exception as exc:
+            print(f"[POSTGRES DELETE WARNING] error_type={type(exc).__name__}")
+            return False
 
         sqlite_deleted = self._fallback_sqlite.delete_document(document_id, owner_session)
         return deleted or sqlite_deleted
@@ -1119,34 +1120,31 @@ class PostgresRAGStorage:
         document_id: str,
         owner_session: str
     ) -> List[Dict[str, Any]]:
-        try:
-            rows = self.repo._execute(
-                """SELECT c.id, c.document_id, c.chunk_index, c.page, c.section,
-                          d.title, c.content
-                   FROM document_chunks c
-                   JOIN documents d ON d.id = c.document_id
-                   JOIN document_metadata m ON m.document_id = d.id
-                   WHERE c.document_id = %s AND m.owner_session = %s
-                   ORDER BY c.chunk_index ASC""",
-                (document_id, owner_session),
-            )
-            if rows:
-                return [
-                    {
-                        "chunk_id": str(r[0]),
-                        "document_id": str(r[1]),
-                        "chunk_index": r[2],
-                        "page": r[3],
-                        "section": r[4],
-                        "source": r[5],
-                        "content": r[6],
-                        "text": r[6],
-                    }
-                    for r in rows
-                ]
-        except Exception as exc:
-            print(f"[POSTGRES CHUNKS WARNING] {exc}")
-        return self._fallback_sqlite.get_document_chunks(document_id, owner_session)
+        rows = self.repo._execute(
+            """SELECT c.id, c.document_id, c.chunk_index, c.page, c.section,
+                      d.title, c.content
+               FROM document_chunks c
+               JOIN documents d ON d.id = c.document_id
+               JOIN document_metadata m ON m.document_id = d.id
+               WHERE c.document_id = %s AND m.owner_session = %s
+               ORDER BY c.chunk_index ASC""",
+            (document_id, owner_session),
+        )
+        if not rows:
+            return []
+        return [
+            {
+                "chunk_id": str(r[0]),
+                "document_id": str(r[1]),
+                "chunk_index": r[2],
+                "page": r[3],
+                "section": r[4],
+                "source": r[5],
+                "content": r[6],
+                "text": r[6],
+            }
+            for r in rows
+        ]
 
     def hybrid_search(
         self,
@@ -1388,13 +1386,13 @@ class PostgresRAGStorage:
                     (owner_session,)
                 )
             rows = cur.fetchall()
-            if rows:
-                return [{
-                    "id": r[0], "memory_id": r[0], "category": r[1], "content": r[2], "confidence": float(r[3]),
-                    "metadata": r[4] if isinstance(r[4], dict) else {},
-                    "created_at": r[5].timestamp() if hasattr(r[5], "timestamp") else time.time(),
-                    "updated_at": r[6].timestamp() if hasattr(r[6], "timestamp") else time.time(),
-                } for r in rows]
+            conn.rollback()
+            return [{
+                "id": r[0], "memory_id": r[0], "category": r[1], "content": r[2], "confidence": float(r[3]),
+                "metadata": r[4] if isinstance(r[4], dict) else {},
+                "created_at": r[5].timestamp() if hasattr(r[5], "timestamp") else time.time(),
+                "updated_at": r[6].timestamp() if hasattr(r[6], "timestamp") else time.time(),
+            } for r in rows]
         except Exception:
             pass
         return self._fallback_sqlite.list_user_memories(owner_session, category)

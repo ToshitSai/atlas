@@ -836,7 +836,8 @@ def check_cloudflare_health() -> Dict[str, Any]:
 
 def call_cloudflare_api(prompt: str, system_prompt: Optional[str] = None,
                         timeout: int = _DEFAULT_TIMEOUT,
-                        max_tokens: Optional[int] = None) -> Optional[Dict[str, Any]]:
+                        max_tokens: Optional[int] = None,
+                        return_details: bool = False) -> Optional[Any]:
     """Call Cloudflare Workers AI OpenAI-compatible chat completions endpoint."""
     account_id, api_token, model_id = _cloudflare_config()
     if not (account_id and api_token and _CF_ACCOUNT_ID_RE.match(account_id)):
@@ -876,13 +877,21 @@ def call_cloudflare_api(prompt: str, system_prompt: Optional[str] = None,
                 record_provider_outcome("cloudflare", False, "empty_response")
                 return None
             record_provider_outcome("cloudflare", True, "")
-            return {
-                "text": text.strip(),
-                "finish_reason": ((body.get("choices") or [{}])[0].get("finish_reason") or "stop"),
-                "provider": "cloudflare",
-                "model": body.get("model") or model_id,
-                "latency_ms": round((time.monotonic() - t0) * 1000, 1),
-            }
+            content = text.strip()
+            if return_details:
+                usage = body.get("usage") or {}
+                return {
+                    "text": content,
+                    "finish_reason": ((body.get("choices") or [{}])[0].get("finish_reason") or "stop"),
+                    "input_tokens": usage.get("prompt_tokens", len(prompt) // 4),
+                    "output_tokens": usage.get("completion_tokens", len(content) // 4),
+                    "requested_output_tokens": effective_max_tokens,
+                    "model_context_limit": 128000,
+                    "provider": "cloudflare",
+                    "model": body.get("model") or model_id,
+                    "generation_time": round(time.monotonic() - t0, 2),
+                }
+            return content
         except urllib.error.HTTPError as exc:
             err_body = ""
             try:

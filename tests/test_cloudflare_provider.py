@@ -94,7 +94,13 @@ class TestCloudflareChatAndStreaming:
 
         llm_mod.begin_provider_outcomes()
         with patch("urllib.request.urlopen", side_effect=fake_urlopen):
-            res = llm_mod.call_cloudflare_api("Say hi", system_prompt="Be concise", timeout=15)
+            res_text = llm_mod.call_cloudflare_api("Say hi", system_prompt="Be concise", timeout=15)
+        assert isinstance(res_text, str)
+        assert res_text == "Hello from Cloudflare Qwen!"
+
+        llm_mod.begin_provider_outcomes()
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res = llm_mod.call_cloudflare_api("Say hi", system_prompt="Be concise", timeout=15, return_details=True)
 
         assert res is not None
         assert res["provider"] == "cloudflare"

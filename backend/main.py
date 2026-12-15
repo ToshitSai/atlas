@@ -903,11 +903,10 @@ async def chat_endpoint(payload: dict, request: Request, activity_callback=None,
     if _is_chat_auth_required():
         _require_authenticated_user(request, detail="Please sign in to chat with Atlas.")
     if active_project_id:
-        # Namespacing check (no accounts): a project belongs to the anonymous
-        # session that created it. Best-effort — a store failure must not block
-        # the answer, so only an explicit False denies access.
+        # Fail-closed ownership check: deny access whenever project ownership
+        # cannot be positively verified (True).
         try:
-            if store.project_owned_by(active_project_id, anon_id) is False:
+            if store.project_owned_by(active_project_id, anon_id) is not True:
                 raise HTTPException(status_code=404, detail="Project not found.")
         except HTTPException:
             raise
@@ -2236,9 +2235,14 @@ def rename_conversation_endpoint(conversation_id: str, body: RenameConversationR
     return renamed
 
 
+def _request_is_https(request: Request) -> bool:
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").split(",")[0].strip().lower()
+    return os.environ.get("VERCEL_ENV") == "production" or proto == "https"
+
+
 def _issue_session_cookies(response: Response, request: Request, sid: str) -> None:
     token = _session_token(sid, int(time.time()) + SESSION_MAX_AGE)
-    is_secure = os.environ.get("VERCEL_ENV") == "production" or request.url.scheme == "https"
+    is_secure = _request_is_https(request)
     for cookie_name in (SESSION_COOKIE, "atlas_anon_session"):
         response.set_cookie(
             cookie_name, token,
@@ -2383,7 +2387,7 @@ def google_auth_start(request: Request):
         "prompt": "select_account",
     })
     resp = RedirectResponse(url=f"https://accounts.google.com/o/oauth2/v2/auth?{query}", status_code=302)
-    is_secure = os.environ.get("VERCEL_ENV") == "production" or request.url.scheme == "https"
+    is_secure = _request_is_https(request)
     resp.set_cookie(
         "atlas_oauth_state",
         state,
@@ -2396,6 +2400,13 @@ def google_auth_start(request: Request):
     return resp
 
 
+def _oauth_error_redirect(error_code: str) -> RedirectResponse:
+    """Redirect back to /signin with a safe error code and always clear the state cookie."""
+    resp = RedirectResponse(url=f"/signin?error={error_code}", status_code=302)
+    resp.delete_cookie("atlas_oauth_state", path="/")
+    return resp
+
+
 @app.get("/api/auth/google/callback")
 def google_auth_callback(
     request: Request,
@@ -2404,16 +2415,23 @@ def google_auth_callback(
     error: Optional[str] = None,
 ):
     """Complete Google OAuth callback, persist user in backend store, and issue session cookie."""
+    corr_id = secrets.token_hex(6)
     if error:
-        return RedirectResponse(url="/signin?error=google_cancelled", status_code=302)
+        logger.warning("[GOOGLE OAUTH CANCELLED] corr_id=%s", corr_id)
+        return _oauth_error_redirect("google_cancelled")
 
     cookie_state = request.cookies.get("atlas_oauth_state", "")
     if not state or not cookie_state or not hmac.compare_digest(state, cookie_state) or not _verify_oauth_state(state):
-        return RedirectResponse(url="/signin?error=google_state_invalid", status_code=302)
+        logger.warning("[GOOGLE OAUTH STATE INVALID] corr_id=%s", corr_id)
+        return _oauth_error_redirect("google_state_invalid")
 
     client_id, client_secret = _google_oauth_config()
-    if not client_id or not client_secret or not code:
-        return RedirectResponse(url="/signin?error=google_not_configured", status_code=302)
+    if not client_id or not client_secret:
+        logger.error("[GOOGLE OAUTH NOT CONFIGURED] corr_id=%s", corr_id)
+        return _oauth_error_redirect("google_not_configured")
+    if not code:
+        logger.warning("[GOOGLE OAUTH MISSING CODE] corr_id=%s", corr_id)
+        return _oauth_error_redirect("google_auth_failed")
 
     try:
         token_body = urllib.parse.urlencode({
@@ -2434,7 +2452,8 @@ def google_auth_callback(
 
         access_token = token_data.get("access_token")
         if not access_token:
-            return RedirectResponse(url="/signin?error=google_auth_failed", status_code=302)
+            logger.error("[GOOGLE OAUTH NO ACCESS TOKEN] corr_id=%s", corr_id)
+            return _oauth_error_redirect("google_auth_failed")
 
         user_req = urllib.request.Request(
             "https://openidconnect.googleapis.com/v1/userinfo",
@@ -2446,7 +2465,8 @@ def google_auth_callback(
         email = str(profile.get("email") or "").strip().lower()
         email_verified = profile.get("email_verified") is True or str(profile.get("email_verified")).lower() == "true"
         if not email or not email_verified:
-            return RedirectResponse(url="/signin?error=google_email_unverified", status_code=302)
+            logger.warning("[GOOGLE OAUTH UNVERIFIED EMAIL] corr_id=%s", corr_id)
+            return _oauth_error_redirect("google_email_unverified")
 
         display_name = str(profile.get("name") or profile.get("given_name") or email.split("@")[0]).strip()
         sub = str(profile.get("sub") or "").strip()
@@ -2456,9 +2476,26 @@ def google_auth_callback(
         _issue_session_cookies(resp, request, user["id"])
         resp.delete_cookie("atlas_oauth_state", path="/")
         return resp
+    except urllib.error.HTTPError as exc:
+        safe_oauth_err = "http_error"
+        try:
+            parsed = json.loads(exc.read().decode("utf-8", errors="replace"))
+            candidate = str(parsed.get("error") or "").strip()
+            if candidate and len(candidate) <= 48 and candidate.replace("_", "").isalnum():
+                safe_oauth_err = candidate
+        except Exception:
+            pass
+        logger.error(
+            "[GOOGLE OAUTH HTTP ERROR] corr_id=%s status=%s oauth_error=%s",
+            corr_id, exc.code, safe_oauth_err,
+        )
+        return _oauth_error_redirect("google_auth_failed")
     except Exception as exc:
-        logger.error("[GOOGLE OAUTH ERROR] error_type=%s", type(exc).__name__)
-        return RedirectResponse(url="/signin?error=google_auth_failed", status_code=302)
+        logger.error(
+            "[GOOGLE OAUTH ERROR] corr_id=%s error_type=%s",
+            corr_id, type(exc).__name__,
+        )
+        return _oauth_error_redirect("google_auth_failed")
 
 
 @app.post("/api/auth/google/token")
