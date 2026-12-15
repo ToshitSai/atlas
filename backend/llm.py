@@ -2,6 +2,7 @@ import os
 import json
 import math
 import re
+import socket
 import time
 import threading
 import contextvars
@@ -103,7 +104,7 @@ DEFAULT_REQUEST_BUDGET = _DEFAULT_BUDGET
 # Hard per-request LLM budget. handle_intent_message() sets a deadline; every
 # query_llm() call caps its wait to the remaining budget and skips entirely
 # once it is exhausted. Threads in one serverless request share one thread.
-_REQUEST_STATE = threading.local()
+_LLM_DEADLINE: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar("llm_deadline", default=None)
 
 # --------------------------------------------------------------------------- #
 # Validated environment-based & task-aware generation configuration (Gen-4.3)
@@ -301,17 +302,17 @@ def _build_local_sampling_payload(
 
 
 def set_llm_budget(seconds: float) -> None:
-    """Start a hard overall budget for LLM calls on this thread (in seconds)."""
-    _REQUEST_STATE.deadline = time.monotonic() + seconds
+    """Start a hard overall budget for LLM calls in this request context (in seconds)."""
+    _LLM_DEADLINE.set(time.monotonic() + seconds)
 
 
 def clear_llm_budget() -> None:
-    _REQUEST_STATE.deadline = None
+    _LLM_DEADLINE.set(None)
 
 
 def remaining_llm_budget() -> Optional[float]:
     """Seconds left in the current request's LLM budget, or None if unset."""
-    deadline = getattr(_REQUEST_STATE, "deadline", None)
+    deadline = _LLM_DEADLINE.get()
     if deadline is None:
         return None
     return deadline - time.monotonic()
@@ -608,7 +609,7 @@ def _resolve_local_model_id() -> str:
 def default_provider_policy() -> str:
     """Return the configured default provider policy (defaults to 'local')."""
     val = (os.environ.get("ATLAS_DEFAULT_PROVIDER") or "local").strip().lower()
-    if val in ("local", "auto", "openai", "gemini", "anthropic", "mistral"):
+    if val in ("local", "auto", "openai", "gemini", "anthropic", "mistral", "cloudflare"):
         return val
     return "local"
 
@@ -666,11 +667,12 @@ class _ThinkTagStreamFilter:
         return "".join(out)
 
     def flush(self) -> str:
-        if self._in_think or not self._buf:
-            self._buf = ""
-            return ""
+        was_in_think = self._in_think
         rem = self._buf
         self._buf = ""
+        self._in_think = False
+        if was_in_think or not rem:
+            return ""
         return rem
 
 
@@ -768,8 +770,255 @@ _PROVIDER_KEY_ENV = {
     "gemini": "GEMINI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
     "mistral": "MISTRAL_API_KEY",
+    "cloudflare": "CLOUDFLARE_API_TOKEN",
     "local": "LOCAL_LLM_BASE_URL",
 }
+
+_CF_DEFAULT_MODEL = "@cf/qwen/qwen3.8-27b"
+_CF_ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
+
+
+def _cloudflare_config() -> Tuple[str, str, str]:
+    """Read Cloudflare Workers AI config strictly from env vars (never hardcoded)."""
+    account_id = (os.environ.get("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+    api_token = (os.environ.get("CLOUDFLARE_API_TOKEN") or "").strip()
+    model_id = (os.environ.get("CLOUDFLARE_MODEL_ID") or "").strip() or _CF_DEFAULT_MODEL
+    return account_id, api_token, model_id
+
+
+def _is_provider_configured(provider: str) -> bool:
+    """Single source of truth for whether a provider has its required env configuration."""
+    name = str(provider or "").strip().lower()
+    if name == "cloudflare":
+        account_id, api_token, _ = _cloudflare_config()
+        return bool(account_id and api_token and _CF_ACCOUNT_ID_RE.match(account_id))
+    env_name = _PROVIDER_KEY_ENV.get(name, "")
+    return bool(env_name and (os.environ.get(env_name) or "").strip())
+
+
+def _classify_cloudflare_http_error(status_code: int, body_text: str) -> Tuple[str, bool]:
+    """Classify a Cloudflare HTTP error into (note, retryable) without leaking secrets."""
+    lower = (body_text or "").lower()
+    if status_code in (401, 403):
+        return "authentication", False
+    if any(tok in lower for tok in ("quota", "insufficient", "neurons", "daily limit", "usage limit")):
+        return "quota_exhausted", False
+    if status_code == 429:
+        return "rate_limited", True
+    if 500 <= status_code < 600:
+        return "provider_outage", True
+    return f"http_{status_code}", False
+
+
+def check_cloudflare_health() -> Dict[str, Any]:
+    """Safe, non-billable Cloudflare Workers AI readiness check (no inference calls)."""
+    account_id, api_token, model_id = _cloudflare_config()
+    has_account = bool(account_id)
+    valid_account = bool(account_id and _CF_ACCOUNT_ID_RE.match(account_id))
+    has_token = bool(api_token)
+    configured = bool(valid_account and has_token)
+    if not has_account or not has_token:
+        status = "missing_credentials"
+    elif not valid_account:
+        status = "invalid_account_id"
+    else:
+        status = "configured"
+    return {
+        "provider": "cloudflare",
+        "configured": configured,
+        "status": status,
+        "model": model_id,
+        "accountIdPresent": has_account,
+        "tokenPresent": has_token,
+        "billableCallPerformed": False,
+    }
+
+
+def call_cloudflare_api(prompt: str, system_prompt: Optional[str] = None,
+                        timeout: int = _DEFAULT_TIMEOUT,
+                        max_tokens: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """Call Cloudflare Workers AI OpenAI-compatible chat completions endpoint."""
+    account_id, api_token, model_id = _cloudflare_config()
+    if not (account_id and api_token and _CF_ACCOUNT_ID_RE.match(account_id)):
+        record_provider_outcome("cloudflare", False, "missing_credentials")
+        return None
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions"
+    messages = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + [
+        {"role": "user", "content": prompt}
+    ]
+    gen_cfg = resolve_generation_config()
+    effective_max_tokens = max_tokens or int(os.environ.get("CLOUDFLARE_MAX_TOKENS", "2048"))
+    payload = {
+        "model": model_id,
+        "messages": messages,
+        "temperature": gen_cfg["temperature"],
+        "top_p": gen_cfg["top_p"],
+        "max_tokens": effective_max_tokens,
+        "stream": False,
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_token}",
+        "Accept": "application/json",
+    }
+    max_attempts = 2
+    for attempt in range(max_attempts):
+        t0 = time.monotonic()
+        try:
+            req = urllib.request.Request(
+                url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+            text = (((body.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
+            text = _strip_think_tags(str(text))
+            if not text.strip():
+                record_provider_outcome("cloudflare", False, "empty_response")
+                return None
+            record_provider_outcome("cloudflare", True, "")
+            return {
+                "text": text.strip(),
+                "finish_reason": ((body.get("choices") or [{}])[0].get("finish_reason") or "stop"),
+                "provider": "cloudflare",
+                "model": body.get("model") or model_id,
+                "latency_ms": round((time.monotonic() - t0) * 1000, 1),
+            }
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")[:500]
+            except Exception:
+                pass
+            note, retryable = _classify_cloudflare_http_error(exc.code, err_body)
+            print(f"[LLM Client Warning] Cloudflare HTTP {exc.code} ({note})")
+            if retryable and attempt + 1 < max_attempts:
+                time.sleep(0.25)
+                continue
+            record_provider_outcome("cloudflare", False, note)
+            return None
+        except (TimeoutError, socket.timeout):
+            print("[LLM Client Warning] Cloudflare timeout")
+            if attempt + 1 < max_attempts:
+                time.sleep(0.25)
+                continue
+            record_provider_outcome("cloudflare", False, "timeout")
+            return None
+        except Exception as exc:
+            print(f"[LLM Client Warning] Cloudflare call failed ({type(exc).__name__})")
+            record_provider_outcome("cloudflare", False, type(exc).__name__.lower())
+            return None
+    return None
+
+
+def stream_cloudflare_api(prompt: str, system_prompt: Optional[str] = None,
+                          timeout: int = _DEFAULT_TIMEOUT,
+                          max_tokens: Optional[int] = None,
+                          on_token: Optional[Callable[[str], None]] = None) -> Optional[str]:
+    """Stream tokens from Cloudflare Workers AI OpenAI-compatible SSE endpoint."""
+    account_id, api_token, model_id = _cloudflare_config()
+    if not (account_id and api_token and _CF_ACCOUNT_ID_RE.match(account_id)):
+        record_provider_outcome("cloudflare", False, "missing_credentials")
+        return None
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions"
+    messages = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + [
+        {"role": "user", "content": prompt}
+    ]
+    gen_cfg = resolve_generation_config()
+    payload = {
+        "model": model_id,
+        "messages": messages,
+        "temperature": gen_cfg["temperature"],
+        "top_p": gen_cfg["top_p"],
+        "max_tokens": max_tokens or int(os.environ.get("CLOUDFLARE_MAX_TOKENS", "2048")),
+        "stream": True,
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_token}",
+        "Accept": "text/event-stream",
+    }
+    chunks: List[str] = []
+    think_filter = _ThinkTagStreamFilter()
+    try:
+        req = urllib.request.Request(
+            url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            ctype = str(resp.headers.get("Content-Type") or "").lower()
+            if "application/json" in ctype and "text/event-stream" not in ctype:
+                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+                raw_text = (((body.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
+                text = _strip_think_tags(str(raw_text))
+                if text:
+                    chunks.append(text)
+                    _emit(on_token, text)
+                record_provider_outcome("cloudflare", bool(text.strip()), "" if text.strip() else "empty_response")
+                return text.strip() or None
+            for line in resp:
+                line_str = line.decode("utf-8", errors="replace").strip()
+                if not line_str.startswith("data:"):
+                    continue
+                data_str = line_str[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    obj = json.loads(data_str)
+                    delta = (((obj.get("choices") or [{}])[0].get("delta") or {}).get("content")) or ""
+                    clean_delta = think_filter.feed(delta)
+                    if clean_delta:
+                        chunks.append(clean_delta)
+                        _emit(on_token, clean_delta)
+                except Exception:
+                    pass
+            tail = think_filter.flush()
+            if tail:
+                chunks.append(tail)
+                _emit(on_token, tail)
+        full = "".join(chunks)
+        record_provider_outcome("cloudflare", bool(full.strip()), "" if full.strip() else "empty_response")
+        return full if full.strip() else None
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace")[:500]
+        except Exception:
+            pass
+        note, _ = _classify_cloudflare_http_error(exc.code, err_body)
+        print(f"[LLM Stream Warning] Cloudflare HTTP {exc.code} ({note})")
+        record_provider_outcome("cloudflare", False, note)
+        if chunks:
+            raise StreamInterruptedError(
+                f"Cloudflare stream interrupted: HTTP {exc.code} ({note})",
+                partial_text="".join(chunks),
+                provider="cloudflare",
+            ) from exc
+        return None
+    except (TimeoutError, socket.timeout) as exc:
+        print("[LLM Stream Warning] Cloudflare timeout")
+        record_provider_outcome("cloudflare", False, "timeout")
+        if chunks:
+            raise StreamInterruptedError(
+                "Cloudflare stream interrupted: timeout",
+                partial_text="".join(chunks),
+                provider="cloudflare",
+            ) from exc
+        return None
+    except Exception as exc:
+        print(f"[LLM Stream Warning] Cloudflare stream failed ({type(exc).__name__})")
+        record_provider_outcome("cloudflare", False, type(exc).__name__.lower())
+        if chunks:
+            raise StreamInterruptedError(
+                f"Cloudflare stream interrupted: {type(exc).__name__}",
+                partial_text="".join(chunks),
+                provider="cloudflare",
+            ) from exc
+        return None
+
+
+def _stream_cloudflare(prompt: str, system_prompt: Optional[str], on_token: Callable[[str], None],
+                       timeout: int, max_tokens: Optional[int]) -> Optional[str]:
+    """Adapter giving stream_cloudflare_api the _stream_* calling convention."""
+    return stream_cloudflare_api(prompt, system_prompt, timeout=timeout, max_tokens=max_tokens, on_token=on_token)
 
 _selected_provider: contextvars.ContextVar = contextvars.ContextVar("selected_llm_provider", default="auto")
 
@@ -992,6 +1241,7 @@ _PROVIDER_FUNCS = {
     "gemini": call_gemini_api,
     "anthropic": call_anthropic_api,
     "mistral": call_mistral_api,
+    "cloudflare": call_cloudflare_api,
     "local": call_local_api,
 }
 
@@ -1045,6 +1295,8 @@ def get_provider_outcomes() -> List[Dict[str, Any]]:
 def provider_from_setting(value: str) -> str:
     """Map the UI's human-readable provider label to the dispatcher value."""
     text = str(value or "").lower()
+    if "cloudflare" in text or "@cf/" in text or "qwen3.8" in text or "qwen 3.8" in text:
+        return "cloudflare"
     if any(k in text for k in ("local", "qwen", "atlas research", "gen-4", "gen4")):
         return "local"
     if "openai" in text or "gpt" in text or "atlas balanced" in text:
@@ -1064,7 +1316,7 @@ def set_selected_provider(value: str) -> None:
 
 
 def configured_provider_names() -> List[str]:
-    return [name for name, env_name in _PROVIDER_KEY_ENV.items() if os.environ.get(env_name)]
+    return [name for name in _PROVIDER_KEY_ENV if _is_provider_configured(name)]
 
 
 def effective_provider_label(setting: str = "") -> str:
@@ -1137,10 +1389,10 @@ def _stream_openai(prompt: str, system_prompt: Optional[str], on_token: Callable
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             for line in resp:
-                line_str = line.decode("utf-8").strip()
-                if not line_str.startswith("data: "):
+                line_str = line.decode("utf-8", errors="replace").strip()
+                if not line_str.startswith("data:"):
                     continue
-                data_str = line_str[6:].strip()
+                data_str = line_str[5:].strip()
                 if data_str == "[DONE]":
                     break
                 try:
@@ -1190,10 +1442,10 @@ def _stream_gemini(prompt: str, system_prompt: Optional[str], on_token: Callable
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 for line in resp:
-                    line_str = line.decode("utf-8").strip()
-                    if not line_str.startswith("data: "):
+                    line_str = line.decode("utf-8", errors="replace").strip()
+                    if not line_str.startswith("data:"):
                         continue
-                    data_str = line_str[6:].strip()
+                    data_str = line_str[5:].strip()
                     try:
                         chunk = json.loads(data_str)
                         parts = chunk.get("candidates", [{}])[0].get("content", {}).get("parts", [])
@@ -1230,10 +1482,10 @@ def _stream_anthropic(prompt: str, system_prompt: Optional[str], on_token: Calla
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             for line in resp:
-                line_str = line.decode("utf-8").strip()
-                if not line_str.startswith("data: "):
+                line_str = line.decode("utf-8", errors="replace").strip()
+                if not line_str.startswith("data:"):
                     continue
-                data_str = line_str[6:].strip()
+                data_str = line_str[5:].strip()
                 try:
                     chunk = json.loads(data_str)
                     if chunk.get("type") == "content_block_delta":
@@ -1271,6 +1523,7 @@ _STREAM_FUNCS = {
     "gemini": _stream_gemini,
     "anthropic": _stream_anthropic,
     "mistral": _stream_mistral,
+    "cloudflare": _stream_cloudflare,
     "local": _stream_local,
 }
 
@@ -1330,39 +1583,46 @@ def _query_llm_stream_impl(
     ordered: List[str] = []
 
     if explicit != "auto":
-        if explicit in _STREAM_FUNCS and os.environ.get(_PROVIDER_KEY_ENV[explicit]):
+        if explicit in _STREAM_FUNCS and _is_provider_configured(explicit):
             ordered = [explicit]
         else:
             return None
     elif preference:
         for name in preference:
-            if name in _STREAM_FUNCS and os.environ.get(_PROVIDER_KEY_ENV[name]) and name not in ordered:
+            if name in _STREAM_FUNCS and _is_provider_configured(name) and name not in ordered:
                 ordered.append(name)
     else:
         policy = default_provider_policy()
-        if policy == "local" and os.environ.get(_PROVIDER_KEY_ENV["local"]):
+        if policy == "cloudflare":
+            # Do not silently route private conversations to another cloud provider.
+            if _is_provider_configured("cloudflare"):
+                ordered.append("cloudflare")
+        elif policy == "local" and _is_provider_configured("local"):
             ordered.append("local")
             if cloud_fallback_allowed():
                 for name in default_cloud_order:
-                    if os.environ.get(_PROVIDER_KEY_ENV[name]) and name not in ordered:
+                    if _is_provider_configured(name) and name not in ordered:
                         ordered.append(name)
         else:
             for name in ([policy] if policy in _STREAM_FUNCS else []) + default_cloud_order:
-                if name in _STREAM_FUNCS and os.environ.get(_PROVIDER_KEY_ENV[name]) and name not in ordered:
+                if name in _STREAM_FUNCS and _is_provider_configured(name) and name not in ordered:
                     ordered.append(name)
 
     emitted = False
-    stream_filter = _ThinkTagStreamFilter()
-
-    def stream_callback(delta: str):
-        nonlocal emitted
-        clean_delta = stream_filter.feed(delta)
-        if clean_delta:
-            emitted = True
-            on_token(clean_delta)
 
     for name in ordered:
         fn = _STREAM_FUNCS[name]
+        # Isolate <think> tag parsing state per provider so a failed provider's
+        # unclosed <think> block can never swallow the fallback provider (SEC2-012).
+        stream_filter = _ThinkTagStreamFilter()
+
+        def stream_callback(delta: str, _f=stream_filter):
+            nonlocal emitted
+            clean_delta = _f.feed(delta)
+            if clean_delta:
+                emitted = True
+                on_token(clean_delta)
+
         try:
             res = fn(prompt, system_prompt, stream_callback, timeout, max_tokens)
             tail = stream_filter.flush()
@@ -1479,9 +1739,8 @@ def _query_llm_impl(
         if provider not in _PROVIDER_FUNCS:
             print(f"[LLM Client Warning] unknown provider '{provider}' requested")
             return None
-        env_name = _PROVIDER_KEY_ENV.get(provider, "")
-        if env_name and not os.environ.get(env_name):
-            print(f"[LLM Client Warning] provider '{provider}' explicitly selected but {env_name} is not configured")
+        if not _is_provider_configured(provider):
+            print(f"[LLM Client Warning] provider '{provider}' explicitly selected but required credentials are not configured")
             return None
         providers = (_PROVIDER_FUNCS[provider],)
     else:
@@ -1492,10 +1751,16 @@ def _query_llm_impl(
         if preference:
             providers = tuple(_PROVIDER_FUNCS[name] for name in preference)
             sequential = True
-        elif default_provider_policy() == "local" and os.environ.get(_PROVIDER_KEY_ENV["local"]):
+        elif default_provider_policy() == "cloudflare":
+            # Privacy safeguard: never silently fall back from Cloudflare to another provider.
+            if not _is_provider_configured("cloudflare"):
+                return None
+            providers = (call_cloudflare_api,)
+            sequential = True
+        elif default_provider_policy() == "local" and _is_provider_configured("local"):
             local_pref = ["local"]
             if cloud_fallback_allowed():
-                local_pref.extend([p for p in ("openai", "gemini", "anthropic", "mistral") if os.environ.get(_PROVIDER_KEY_ENV[p])])
+                local_pref.extend([p for p in ("openai", "gemini", "anthropic", "mistral") if _is_provider_configured(p)])
             providers = tuple(_PROVIDER_FUNCS[name] for name in local_pref)
             sequential = True
         elif role == "critic":

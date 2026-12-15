@@ -159,6 +159,9 @@ _PROVIDER_PROFILES: List[Tuple[str, str, str, int, int, int, int, int, List[str]
     ("mistral", "MISTRAL_MODEL", "mistral-small-latest", 32000, 1, 2, 2, 2,
      [CAP_GENERAL, CAP_SUMMARIZATION, CAP_WRITING],
      ["cheapest & fastest", "simple general queries"]),
+    ("cloudflare", "CLOUDFLARE_MODEL_ID", "@cf/qwen/qwen3.8-27b", 128000, 1, 1, 3, 3,
+     [CAP_GENERAL, CAP_CODING, CAP_REASONING, CAP_MATH, CAP_WRITING, CAP_SUMMARIZATION],
+     ["Cloudflare Workers AI hosted Qwen 3.8-27B", "dedicated production model"]),
     ("local", "LOCAL_LLM_MODEL", _LOCAL_DEFAULT_ALIAS, _LOCAL_DEFAULT_CTX, 2, 1, 1, 1,
      [CAP_GENERAL, CAP_WRITING, CAP_SUMMARIZATION],
      ["local OpenAI-compatible inference", "privacy-preserving edge execution"]),
@@ -207,7 +210,7 @@ def build_registry() -> List[Dict[str, Any]]:
             resolved_caps = list(caps)
         raw_strengths = cfg.get("strengths")
         resolved_strengths = [str(s) for s in raw_strengths if isinstance(s, str)] if isinstance(raw_strengths, list) else list(strengths)
-        configured = bool((os.environ.get(llm_mod._PROVIDER_KEY_ENV.get(provider, "")) or "").strip())
+        configured = llm_mod._is_provider_configured(provider)
         entries.append({
             "provider": provider,
             "model": model,
@@ -776,7 +779,14 @@ def route(request_id: str, message: str,
             explicit_provider = llm_mod.provider_from_setting(norm)
             if explicit_provider != "auto":
                 decision.requested_provider = explicit_provider
-            if any(k in norm for k in ("gen-4", "gen4", "local", "qwen", "atlas research")):
+            if "cloudflare" in norm or "@cf/" in norm or "qwen3.8" in norm or "qwen 3.8" in norm:
+                decision.requested_provider = "cloudflare"
+                if "cloudflare" in order:
+                    order = ["cloudflare"]
+                else:
+                    order = []
+                    decision.reason = "Cloudflare Workers AI is not configured (CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN required)."
+            elif any(k in norm for k in ("gen-4", "gen4", "local", "qwen", "atlas research")):
                 decision.requested_provider = "local"
                 if local_configured:
                     order = ["local"] + ([p for p in order if p != "local"] if allow_fallback else [])
@@ -813,7 +823,13 @@ def route(request_id: str, message: str,
                     decision.reason = f"Requested model alias '{preferred_model.strip()}' was not recognized; using automatic routing."
         else:
             decision.requested_provider = policy_default
-            if policy_default == "local" and local_configured:
+            if policy_default == "cloudflare":
+                if "cloudflare" in order:
+                    order = ["cloudflare"]
+                else:
+                    order = []
+                    decision.reason = "Cloudflare Workers AI is not configured (CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN required)."
+            elif policy_default == "local" and local_configured:
                 order = ["local"] + ([p for p in order if p != "local"] if allow_fallback else [])
             elif policy_default == "local" and not local_configured:
                 decision.reason = "Local Qwen endpoint is not configured (LOCAL_LLM_BASE_URL is unset)."
@@ -959,6 +975,7 @@ def snapshot() -> Dict[str, Any]:
         "defaultProvider": llm_mod.default_provider_policy(),
         "allowCloudFallback": llm_mod.cloud_fallback_allowed(),
         "anyProviderConfigured": llm_mod.any_provider_configured(),
+        "cloudflareModel": llm_mod.check_cloudflare_health(),
         "localModel": llm_mod.check_local_endpoint_health(timeout=1.5),
         "registry": [
             {
