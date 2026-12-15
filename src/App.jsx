@@ -1652,8 +1652,11 @@ export default function App() {
   if (currentPath === '/signin' || currentPath === '/signup' || currentPath === '/login' || currentPath === '/auth') {
     const initialMode = currentPath === '/signup' ? 'signup' : 'signin';
     const urlErrorCode = new URLSearchParams(window.location.search).get('error') || '';
+    const isPreviewHost = typeof window !== 'undefined' && /--|-git-|localhost|127\.0\.0\.1/.test(window.location.hostname || '');
     const errorMessages = {
-      google_not_configured: 'Google Sign-In is not configured on this server yet (set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET).',
+      google_not_configured: isPreviewHost
+        ? 'Google Sign-In is not enabled on this preview environment. Please sign in with email and password.'
+        : 'Google Sign-In is temporarily unavailable. Please sign in with email and password.',
       google_cancelled: 'Google Sign-In was cancelled.',
       google_state_invalid: 'Google Sign-In session expired. Please try again.',
       google_email_unverified: 'Your Google account email must be verified to sign in.',
@@ -1676,8 +1679,11 @@ export default function App() {
         }}
         onGoogleSignIn={async () => {
           const cfg = await fetchGoogleAuthConfig();
+          if (cfg?.unavailable) {
+            throw new Error('Unable to reach Google Sign-In right now. Please try again or use email and password.');
+          }
           if (!cfg?.enabled) {
-            throw new Error('Google Sign-In is not configured on this server yet (set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET).');
+            throw new Error(errorMessages.google_not_configured);
           }
           window.location.assign(getGoogleAuthStartUrl());
         }}

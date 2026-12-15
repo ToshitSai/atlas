@@ -188,9 +188,15 @@ export async function updateDisplayName(displayName) {
 
 export async function fetchGoogleAuthConfig() {
   try {
-    return await safeFetchJson(`${API_BASE}/auth/google/config`);
-  } catch {
-    return { enabled: false, tokenSignInEnabled: false, clientId: null };
+    return await safeFetchJson(`${API_BASE}/auth/google/config`, { cache: 'no-store' });
+  } catch (err) {
+    return {
+      enabled: false,
+      tokenSignInEnabled: false,
+      clientId: null,
+      unavailable: true,
+      error: err?.message || 'Unable to verify Google Sign-In status right now.',
+    };
   }
 }
 
