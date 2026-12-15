@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { CHAT_MODEL_OPTIONS, findChatModelOption } from '../utils/modelOptions';
+import { CHAT_MODEL_OPTIONS, findChatModelOption, getDefaultModelId } from '../utils/modelOptions';
 
 const MODEL_OPTIONS = CHAT_MODEL_OPTIONS;
 
 export default function ModelSelectorDropdown({
-  selectedModel = 'Atlas Research (Gen-4 Local)',
+  selectedModel = getDefaultModelId(),
   onSelectModel,
   disabled = false,
 }) {
@@ -38,7 +38,7 @@ export default function ModelSelectorDropdown({
         aria-label="Select AI Model"
         title={`Current model: ${currentOption.name}`}
       >
-        <span className={`h-2 w-2 rounded-full flex-shrink-0 ${currentOption.isLocal ? 'bg-emerald-400' : 'bg-neutral-400'}`} />
+        <span className={`h-2 w-2 rounded-full flex-shrink-0 ${currentOption.isLocal ? 'bg-emerald-400' : currentOption.provider === 'Cloudflare Workers AI' ? 'bg-sky-400' : 'bg-neutral-400'}`} />
         <span className="font-semibold text-[var(--text-main)] truncate max-w-[130px] sm:max-w-[160px]">
           {currentOption.name}
         </span>
@@ -68,7 +68,7 @@ export default function ModelSelectorDropdown({
 
           <div className="space-y-1">
             {MODEL_OPTIONS.map((opt) => {
-              const isSelected = opt.id === selectedModel || opt.name === selectedModel;
+              const isSelected = opt.id === selectedModel || opt.name === selectedModel || opt.modelKey === selectedModel;
               return (
                 <button
                   key={opt.id}

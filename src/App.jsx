@@ -16,6 +16,7 @@ import AtlasLogin from './components/AtlasLogin';
 import AtlasHomeScreen from './components/AtlasHomeScreen';
 import AtlasLanding from './components/AtlasLanding';
 import { getDynamicGreeting, ROTATING_PLACEHOLDERS } from './utils/greeting';
+import { getDefaultModelId, resolveInitialSelectedModel, resolveBackendModelIdentifier } from './utils/modelOptions';
 
 import {
   fetchHealth,
@@ -224,7 +225,16 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
   const [currentUser, setCurrentUser] = useState(initialUser || null);
   const [authResolved, setAuthResolved] = useState(Boolean(initialUser));
   const [selectedModel, setSelectedModel] = useState(() => {
-    try { return localStorage.getItem('atlas-model') || 'Atlas Research (Gen-4 Local)'; } catch { return 'Atlas Research (Gen-4 Local)'; }
+    try {
+      const saved = localStorage.getItem('atlas-model');
+      const resolved = resolveInitialSelectedModel(saved);
+      if (saved && saved !== resolved) {
+        localStorage.setItem('atlas-model', resolved);
+      }
+      return resolved;
+    } catch {
+      return getDefaultModelId();
+    }
   });
   const authEpochRef = useRef(0);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -408,7 +418,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
       setSysSettings((prev) => ({ ...prev, ...res.settings }));
     }
     if (typeof patch?.llmProvider === 'string') {
-      const nextModel = patch.llmProvider || 'Atlas Research (Gen-4 Local)';
+      const nextModel = patch.llmProvider || getDefaultModelId();
       setSelectedModel(nextModel);
       try {
         if (patch.llmProvider) localStorage.setItem('atlas-model', patch.llmProvider);
@@ -569,11 +579,12 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
     let selectedModelName = actualOptions.model || selectedModel;
     if (!selectedModelName) {
       try {
-        selectedModelName = localStorage.getItem('atlas-model') || 'Atlas Research (Gen-4 Local)';
+        selectedModelName = resolveInitialSelectedModel(localStorage.getItem('atlas-model'));
       } catch {
-        selectedModelName = 'Atlas Research (Gen-4 Local)';
+        selectedModelName = getDefaultModelId();
       }
     }
+    const backendModelId = resolveBackendModelIdentifier(selectedModelName);
     const sourceTurns = Array.isArray(actualOptions.historyOverride) ? actualOptions.historyOverride : conversationTurns;
     const priorHistory = sourceTurns.flatMap((turn) => [
       {
@@ -719,7 +730,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
           conversationId,
           null,
           null,
-          { requestId, messageId, mode: requestedMode, deepResearch: true, ...(selectedModelName ? { model: selectedModelName } : {}) },
+          { requestId, messageId, mode: requestedMode, deepResearch: true, ...(backendModelId ? { model: backendModelId } : {}) },
           priorHistory,
           onActivity,
           onResearchToken,
@@ -823,7 +834,7 @@ function WorkspaceApp({ onSignOut, onNavigateAuth, initialUser = null }) {
           },
           onActivity: onChatActivity,
           conversationHistory: priorHistory,
-          correlation: { requestId, messageId, mode: requestedMode, deepResearch: false, ...(selectedModelName ? { model: selectedModelName } : {}) },
+          correlation: { requestId, messageId, mode: requestedMode, deepResearch: false, ...(backendModelId ? { model: backendModelId } : {}) },
           signal: requestController.signal,
           variation: Boolean(actualOptions.variation),
           previousAnswer: actualOptions.previousAnswer || '',
